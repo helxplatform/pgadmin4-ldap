@@ -19,6 +19,14 @@ on:
     # Mondays 13:00 UTC. Upstream releases are irregular; weekly is plenty.
     - cron: "0 13 * * 1"
   workflow_dispatch:
+  # TEMPORARY dry-run trigger: lets this workflow execute on a PR that touches
+  # the workflow file itself, so it can be validated before merge. On a
+  # pull_request event only the detection step runs -- the branch/merge/push and
+  # PR-creation steps are gated off (see `github.event_name != 'pull_request'`).
+  # Remove this block once the workflow is merged and verified.
+  pull_request:
+    paths:
+      - ".github/workflows/check-upstream-pgadmin.yml"
 
 permissions:
   contents: write
@@ -97,7 +105,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Skip if a sync PR for this release already exists
-        if: steps.compare.outputs.newer == 'true'
+        if: steps.compare.outputs.newer == 'true' && github.event_name != 'pull_request'
         id: existing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,7 +123,7 @@ jobs:
           fi
 
       - name: Create sync branch and attempt upstream merge
-        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
+        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false' && github.event_name != 'pull_request'
         id: merge
         run: |
           set -euo pipefail
@@ -158,7 +166,7 @@ jobs:
           git push origin "${BRANCH}"
 
       - name: Open draft pull request
-        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
+        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
