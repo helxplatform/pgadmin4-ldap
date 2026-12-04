@@ -1,0 +1,220 @@
+name: Check-Upstream-pgAdmin
+# Watches the upstream project (pgadmin-org/pgadmin4) for new releases and, when
+# one is newer than the version this fork is pinned to, opens a DRAFT pull
+# request that merges the upstream release tag into master.
+#
+# This fork vendors the full pgAdmin source and builds it from debian:bookworm
+# (see Dockerfile) -- it does NOT consume dpage/pgadmin4 as a base image. The
+# "version" we track is therefore the upstream pgAdmin source release, pinned in
+# web/version.py (APP_RELEASE.APP_REVISION), and upstream ships each release as a
+# git tag named REL-<major>_<minor> (e.g. REL-9_19).
+#
+# Because the fork carries custom patches (LDAP, security hardening, PG client
+# tools), the merge will frequently conflict. The workflow does NOT try to be
+# clever: it commits the conflicted tree (conflict markers and all) so the
+# branch can be pushed, opens it as a *draft* PR, and hands a human the list of
+# files to resolve. A clean merge produces the same draft PR, minus the warning.
+on:
+  schedule:
+    # Mondays 13:00 UTC. Upstream releases are irregular; weekly is plenty.
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: check-upstream-pgadmin
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork (full history)
+        uses: actions/checkout@v4
+        with:
+          # Full history + a real merge base are required to merge an upstream tag.
+          fetch-depth: 0
+
+      - name: Compare fork version to newest upstream release
+        id: compare
+        run: |
+          set -euo pipefail
+
+          git remote add upstream https://github.com/pgadmin-org/pgadmin4.git 2>/dev/null || true
+
+          # Version this fork is pinned to, from web/version.py.
+          REL="$(grep -E '^APP_RELEASE'  web/version.py | grep -oE '[0-9]+' | head -1)"
+          REV="$(grep -E '^APP_REVISION' web/version.py | grep -oE '[0-9]+' | head -1)"
+          CURRENT="${REL}.${REV}"
+
+          # Newest upstream release tag (REL-X_Y), as X.Y. ls-remote avoids a fetch.
+          UPSTREAM="$(git ls-remote --tags upstream 'REL-*' \
+            | grep -oE 'REL-[0-9]+_[0-9]+$' \
+            | sed 's/^REL-//; s/_/./' \
+            | sort -t. -k1,1n -k2,2n \
+            | tail -1)"
+
+          if [ -z "${UPSTREAM}" ]; then
+            echo "::error::Could not read any REL-* tags from upstream."
+            exit 1
+          fi
+
+          # Highest of the two; newer only if it is upstream AND they differ.
+          HIGHEST="$(printf '%s\n%s\n' "${CURRENT}" "${UPSTREAM}" \
+            | sort -t. -k1,1n -k2,2n | tail -1)"
+          NEWER=false
+          if [ "${HIGHEST}" = "${UPSTREAM}" ] && [ "${UPSTREAM}" != "${CURRENT}" ]; then
+            NEWER=true
+          fi
+
+          CURRENT_TAG="REL-${REL}_${REV}"
+          UPSTREAM_TAG="REL-$(echo "${UPSTREAM}" | tr . _)"
+
+          echo "Fork is pinned to ${CURRENT} (${CURRENT_TAG})."
+          echo "Newest upstream release is ${UPSTREAM} (${UPSTREAM_TAG})."
+          echo "Newer upstream available: ${NEWER}"
+
+          {
+            echo "current=${CURRENT}"
+            echo "current_tag=${CURRENT_TAG}"
+            echo "upstream=${UPSTREAM}"
+            echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "newer=${NEWER}"
+            echo "branch=upstream-sync/${UPSTREAM_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Upstream pgAdmin check"
+            echo ""
+            echo "| | version |"
+            echo "|---|---|"
+            echo "| This fork (web/version.py) | \`${CURRENT}\` (\`${CURRENT_TAG}\`) |"
+            echo "| Newest upstream release | \`${UPSTREAM}\` (\`${UPSTREAM_TAG}\`) |"
+            echo "| Update needed | **${NEWER}** |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Skip if a sync PR for this release already exists
+        if: steps.compare.outputs.newer == 'true'
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="${{ steps.compare.outputs.branch }}"
+          # --state all: once a sync PR for this tag is opened (even if later
+          # closed without merging), we do not nag again for the same release.
+          COUNT="$(gh pr list --head "${BRANCH}" --state all --json number --jq 'length')"
+          if [ "${COUNT}" != "0" ]; then
+            echo "A sync PR for ${BRANCH} already exists; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create sync branch and attempt upstream merge
+        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TAG="${{ steps.compare.outputs.upstream_tag }}"
+          BRANCH="${{ steps.compare.outputs.branch }}"
+
+          # Fetch just the one release tag we intend to merge.
+          git fetch --no-tags upstream "refs/tags/${TAG}:refs/tags/${TAG}"
+
+          git checkout -b "${BRANCH}"
+
+          set +e
+          git merge --no-edit "refs/tags/${TAG}"
+          RC=$?
+          set -e
+
+          if [ "${RC}" -eq 0 ]; then
+            echo "conflicts=false" >> "$GITHUB_OUTPUT"
+            echo "conflict_files=" >> "$GITHUB_OUTPUT"
+            echo "Clean merge."
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U)"
+            echo "Merge produced conflicts in:"
+            echo "${CONFLICTS}"
+            # Commit the conflicted tree (markers included) so the branch is
+            # pushable and a human can resolve it in the PR.
+            git add -A
+            git commit --no-edit -m "Merge upstream ${TAG} into $(git rev-parse --abbrev-ref HEAD) (CONFLICTS — manual resolution required)"
+            echo "conflicts=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "conflict_files<<EOF"
+              echo "${CONFLICTS}"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+          git push origin "${BRANCH}"
+
+      - name: Open draft pull request
+        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT="${{ steps.compare.outputs.current }}"
+          CURRENT_TAG="${{ steps.compare.outputs.current_tag }}"
+          UPSTREAM="${{ steps.compare.outputs.upstream }}"
+          UPSTREAM_TAG="${{ steps.compare.outputs.upstream_tag }}"
+          BRANCH="${{ steps.compare.outputs.branch }}"
+          CONFLICTS="${{ steps.merge.outputs.conflicts }}"
+          COMPARE_URL="https://github.com/pgadmin-org/pgadmin4/compare/${CURRENT_TAG}...${UPSTREAM_TAG}"
+
+          BODY_FILE="$(mktemp)"
+          {
+            echo "Automated upstream-sync PR opened by \`.github/workflows/check-upstream-pgadmin.yml\`."
+            echo ""
+            echo "Upstream **pgAdmin ${UPSTREAM}** (\`${UPSTREAM_TAG}\`) is newer than this fork's pinned **${CURRENT}** (\`${CURRENT_TAG}\`)."
+            echo ""
+            echo "- Upstream changes: ${COMPARE_URL}"
+            echo "- Release notes: https://www.pgadmin.org/docs/pgadmin4/latest/release_notes_${UPSTREAM//./_}.html"
+            echo ""
+            if [ "${CONFLICTS}" = "true" ]; then
+              echo "> [!WARNING]"
+              echo "> **This merge has conflicts.** The conflicted tree was committed as-is (conflict markers included) so the branch could be pushed. Resolve before un-drafting."
+              echo ""
+              echo "**Conflicted files:**"
+              echo ""
+              echo '```'
+              printf '%s\n' "${{ steps.merge.outputs.conflict_files }}"
+              echo '```'
+            else
+              echo "> [!NOTE]"
+              echo "> The upstream tag merged cleanly. Still verify the fork's patches survived before merging."
+            fi
+            echo ""
+            echo "### Reviewer checklist"
+            echo ""
+            echo "- [ ] Resolve any merge conflicts"
+            echo "- [ ] Bump \`web/version.py\` if upstream didn't (APP_RELEASE / APP_REVISION / APP_VERSION_INT)"
+            echo "- [ ] Re-verify LDAP integration still works"
+            echo "- [ ] Re-verify security hardening (socket.io origin restriction, CA-distrust layer in Dockerfile)"
+            echo "- [ ] Re-verify PG 14–18 client tools install (Dockerfile)"
+            echo "- [ ] Confirm \`Build-Push-Image\` builds the image green"
+            echo "- [ ] Update \`Makefile\` \`TAG\` / release tagging as needed"
+            echo ""
+            echo "_Note: PRs opened by \`GITHUB_TOKEN\` do not trigger other workflows. Push a commit (e.g. the conflict resolution) to kick off \`Build-Push-Image\`._"
+          } > "${BODY_FILE}"
+
+          TITLE="Upstream sync: pgAdmin ${UPSTREAM} (${UPSTREAM_TAG})"
+          if [ "${CONFLICTS}" = "true" ]; then
+            TITLE="${TITLE} — CONFLICTS"
+          fi
+
+          gh pr create \
+            --draft \
+            --base master \
+            --head "${BRANCH}" \
+            --title "${TITLE}" \
+            --body-file "${BODY_FILE}"
