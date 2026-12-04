@@ -10,6 +10,7 @@
 """Implements Restore Utility"""
 
 import json
+import os
 import secrets
 
 from flask import render_template, request, current_app, Response
@@ -20,7 +21,8 @@ from flask_security import current_user, permissions_required
 from pgadmin.user_login_check import pga_login_required
 from pgadmin.misc.bgprocess.processes import BatchProcess, IProcessDesc
 from pgadmin.utils import PgAdminModule, fs_short_path, does_utility_exist, \
-    get_server, filename_with_file_manager_path
+    get_server, filename_with_file_manager_path, utility_conninfo, \
+    utility_connection_params, open_utility_file_or_error
 from pgadmin.utils.ajax import make_json_response, bad_request, \
     internal_server_error
 
@@ -160,7 +162,10 @@ def _get_create_req_data():
     try:
         filepath = filename_with_file_manager_path(data['file'])
     except Exception as e:
-        return True, internal_server_error(errormsg=str(e)), data, None
+        # strerror is the failure reason without the user's absolute storage
+        # path, which str(e) on the OSError would otherwise leak.
+        return True, internal_server_error(
+            errormsg=getattr(e, 'strerror', None) or str(e)), data, None
 
     if filepath is None:
         return True, make_json_response(
@@ -311,18 +316,10 @@ def get_restore_util_args(data, manager, server, driver, conn, filepath):
         args.append('--no-password')
 
         set_value('role', '--role', data, args)
-        # Pass an EMPTY --dbname so pg_restore still restores directly into a
-        # database (it requires -d/--dbname), while the real target name is
-        # supplied via the PGDATABASE environment variable in
-        # create_restore_job. libpq treats PGDATABASE as a literal name and
-        # never expands it, whereas a user-controlled --dbname value
-        # containing "=" would be expanded into a connection string,
-        # redirecting the connection (and the exported PGPASSWORD credential)
-        # to an arbitrary server.
-        # Use the attached form "--dbname=" (a single argv token) rather than
-        # ['--dbname', ''] so the process-details command renders correctly
-        # (an empty standalone token is dropped from the displayed command).
-        args.append('--dbname=')
+        # Never pass the user-supplied database name directly: see
+        # database_conninfo() for why it is wrapped in a connection string.
+        args.extend(['--dbname', utility_conninfo(
+            data['database'], utility_connection_params(manager, server))])
 
         if data['format'] == 'directory':
             args.extend(['--format=d'])
@@ -371,6 +368,25 @@ def get_restore_util_args(data, manager, server, driver, conn, filepath):
         set_param('exit_on_error', '--exit-on-error', data, args)
         set_value('exclude_schema', '--exclude-schema', data, args)
 
+        # PostgreSQL 18 and above options
+        if manager.version >= 180000:
+            # pg_restore refuses --statistics-only alongside --data-only or
+            # --schema-only, and each --no-* option below alongside the
+            # matching --*-only, so drop the narrower option rather than
+            # letting the utility reject the whole command. The dialog
+            # disables these switches, but a request can still arrive with
+            # both set.
+            if not data.get('only_data', None) and \
+                    not data.get('only_schema', None):
+                set_param('only_statistics', '--statistics-only', data, args)
+            set_param('no_policies', '--no-policies', data, args)
+            if not data.get('only_data', None):
+                set_param('no_data', '--no-data', data, args)
+            if not data.get('only_schema', None):
+                set_param('no_schema', '--no-schema', data, args)
+            if not data.get('only_statistics', None):
+                set_param('no_statistics', '--no-statistics', data, args)
+
         set_multiple('schemas', '--schema', data, args, driver, conn, False)
         set_multiple('tables', '--table', data, args, driver, conn, False)
         set_multiple('functions', '--function', data, args, driver, conn,
@@ -399,12 +415,13 @@ def get_sql_util_args(data, manager, server, filepath):
         else server.host
     port = manager.local_bind_port if manager.use_ssh_tunnel \
         else server.port
-    # The target database is provided via the PGDATABASE environment variable
-    # (set in create_restore_job), never as a --dbname argument -- a value
-    # containing "=" would be expanded by libpq into a connection string.
+    # Never pass the user-supplied database name directly: see
+    # database_conninfo() for why it is wrapped in a connection string.
     args = [
         '-c', f'\\restrict {restrict_key}',
-        '--file', fs_short_path(filepath)
+        '--file', fs_short_path(filepath),
+        '--dbname', utility_conninfo(
+            data['database'], utility_connection_params(manager, server))
     ]
     if host:
         args.extend(['--host', host])
@@ -458,9 +475,9 @@ def create_restore_job(sid):
         return errmsg
 
     # A target database is mandatory. Reject an empty/missing value up front:
-    # otherwise PGDATABASE is left unset and libpq falls back down its chain to
-    # a database named after the login role, silently restoring into the wrong
-    # database instead of failing safely.
+    # otherwise the empty name would make libpq fall back to a database named
+    # after the login role, silently restoring into the wrong database
+    # instead of failing safely.
     if not data.get('database'):
         return bad_request(
             errormsg=_("Database parameter is required."))
@@ -483,13 +500,28 @@ def create_restore_job(sid):
             errormsg=error_msg
         )
 
+    # In server mode, open the source ourselves without following a leaf
+    # symbolic link and hand the utility /dev/fd/N, so it cannot be tricked
+    # into reading elsewhere between the path check and its own open. A
+    # directory (directory format) cannot be handed over that way; only the
+    # directory itself is checked, and pg_restore opens the files inside it
+    # by name, so a symbolic link planted inside it by someone who can write
+    # to the storage directory is still followed.
+    utility_file, fd, error = open_utility_file_or_error(
+        filepath, for_write=False,
+        is_directory=data['format'] == 'directory')
+    if error:
+        return error
+
+    # The file is the value of psql's --file option, or pg_restore's final
+    # positional argument.
+    launch_args = list(args)
+    if fd is not None:
+        idx = args.index('--file') + 1 \
+            if data['format'] == 'plain' else len(args) - 1
+        launch_args[idx] = utility_file
+
     try:
-        # Pass the target database via PGDATABASE (libpq treats it as a
-        # literal database name and never expands it into a connection
-        # string), rather than as a user-controlled --dbname argument.
-        env = {}
-        if data.get('database'):
-            env['PGDATABASE'] = data['database']
         p = BatchProcess(
             desc=RestoreMessage(
                 server.id,
@@ -501,8 +533,9 @@ def create_restore_job(sid):
             ),
             cmd=utility, args=args, manager_obj=manager
         )
-        p.set_env_variables(server, env=env)
-        p.start()
+        p.set_env_variables(server)
+        p.start(args=launch_args,
+                pass_fds=(fd,) if fd is not None else ())
         jid = p.id
     except Exception as e:
         current_app.logger.exception(e)
@@ -511,6 +544,9 @@ def create_restore_job(sid):
             success=0,
             errormsg=str(e)
         )
+    finally:
+        if fd is not None:
+            os.close(fd)
     # Return response
     return make_json_response(
         data={'job_id': jid, 'desc': p.desc.message, 'Success': 1}

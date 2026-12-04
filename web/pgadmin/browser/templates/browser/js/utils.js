@@ -69,8 +69,8 @@ define('pgadmin.browser.utils',
   /* Minimum password length */
   pgAdmin['password_length_min'] = '{{password_length_min}}';
 
-  /* Enable server password exec command */
-  pgAdmin['enable_server_passexec_cmd'] = '{{enable_server_passexec_cmd}}';
+  /* Named server-mode password exec commands */
+  pgAdmin['server_passexec_commands'] = {{ server_passexec_commands|tojson }};
 
   /* LLM/AI features enabled */
   pgAdmin['llm_enabled'] = '{{llm_enabled}}' == 'True';
@@ -117,11 +117,11 @@ define('pgadmin.browser.utils',
     userMenuInfo: {
       username: '{{username}}',
       auth_source: '{{auth_source}}',
-      gravatar: {% if config.SHOW_GRAVATAR_IMAGE %}'{{ username | gravatar }}'{% else %}''{% endif %},
+      gravatar: {% if config.SHOW_GRAVATAR_IMAGE %}'{{ gravatar_identifier | gravatar }}'{% else %}''{% endif %},
       menus: [
         {% if auth_only_internal %}
         {
-          label: '{{ _('Change Password') }}',
+          label: '{{ _('Change pgAdmin Password') }}',
           type: 'normal',
           callback: ()=>{
             pgAdmin.UserManagement.change_password(

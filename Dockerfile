@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y \
     apt-get install -y nodejs && \
     node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a===22 && (b>23 || (b===23 && c>=4)) ? 0 : 1)' && \
     corepack enable && \
+<<<<<<< HEAD
     corepack prepare yarn@3.6.4 --activate && \
     rm -rf /var/lib/apt/lists/*
 
@@ -41,6 +42,9 @@ RUN rm -rf /pgadmin4/web/*.log /pgadmin4/web/config_*.py /pgadmin4/web/node_modu
 WORKDIR /pgadmin4/web
 RUN yarn set version stable && \
     yarn install && \
+=======
+    yarn install --immutable && \
+>>>>>>> refs/tags/REL-9_19
     yarn run bundle && \
     rm -rf node_modules yarn.lock package.json
 
@@ -51,6 +55,30 @@ RUN yarn set version stable && \
 
 FROM debian:bookworm AS env-builder
 
+<<<<<<< HEAD
+=======
+# Install dependencies
+#
+# libpq is a runtime dependency of psycopg's C extension: psycopg[c] is built
+# from source against postgresql-dev, but that is removed with build-deps
+# below, so libpq.so.5 must be installed separately to survive. Without it,
+# importing psycopg (which the Sphinx docs build does, via config.py) fails
+# with "no pq wrapper available".
+RUN apk add --no-cache \
+        make \
+        libpq && \
+    apk add --no-cache --virtual build-deps \
+        build-base \
+        openssl-dev \
+        libffi-dev \
+        postgresql-dev \
+        krb5-dev \
+        rust \
+        cargo \
+        zlib-dev \
+        libjpeg-turbo-dev \
+        libpng-dev
+>>>>>>> refs/tags/REL-9_19
 COPY requirements.txt /
 RUN apt-get update && apt-get install -y \
     python3 \
@@ -70,6 +98,13 @@ RUN apt-get update && apt-get install -y \
     python3 -m venv /venv && \
     /venv/bin/pip install --upgrade "pip>=26.2.2" -r requirements.txt && \
     rm -rf /var/lib/apt/lists/*
+
+# Remove the files pgAdmin never uses. The script reads the language list from
+# web/config.py, so it is copied in separately to avoid a change to it
+# reinstalling the requirements above.
+COPY pkg/prune_site_packages.py /prune/pkg/
+COPY web/config.py /prune/web/
+RUN /venv/bin/python3 /prune/pkg/prune_site_packages.py /venv
 
 #########################################################################
 # Build the documentation

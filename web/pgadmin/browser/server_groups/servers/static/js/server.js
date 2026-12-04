@@ -8,7 +8,7 @@
 //////////////////////////////////////////////////////////////
 
 import { getNodeListById } from '../../../../static/js/node_ajax';
-import ServerSchema from './server.ui';
+import ServerSchema, { passexecForServerCopy, sharingForServerCopy } from './server.ui';
 import { showServerPassword, showChangeServerPassword, showNamedRestorePoint } from '../../../../../static/js/Dialogs/index';
 import _ from 'lodash';
 import getApiInstance, { parseApiError } from '../../../../../static/js/api_instance';
@@ -64,7 +64,11 @@ define('pgadmin.node.server', [
           d.shared = false;
           d.server_owner = null;
           d.shared_username = null;
+          passexecForServerCopy(d);
         }
+        // Only an administrator can share a server, so the copy made by
+        // anyone else is not shared.
+        sharingForServerCopy(d, current_user);
         return d;
       },
       Init: function() {
@@ -126,9 +130,9 @@ define('pgadmin.node.server', [
         },{
           name: 'change_password', node: 'server', module: this,
           applies: ['object'], callback: 'change_password',
-          label: gettext('Change Password...'), priority: 10,
+          label: gettext('Change Server Password...'), priority: 10,
           enable : 'is_connected',data: {
-            data_disabled: gettext('Please connect server to enable change password.'),
+            data_disabled: gettext('Please connect the server to enable Change Server Password.'),
           },
         },{
           name: 'wal_replay_pause', node: 'server', module: this,
@@ -364,7 +368,9 @@ define('pgadmin.node.server', [
               if (res.success && res.data.is_pgpass) {
                 is_pgpass_file_used = true;
               }
-              showChangeServerPassword(gettext('Change Password'), d, obj, i, is_pgpass_file_used);
+              showChangeServerPassword(
+                gettext('Change Server Password (%s)', d.user.name),
+                d, obj, i, is_pgpass_file_used);
             }).catch(function(error) {
               pgAdmin.Browser.notifier.pgRespErrorNotify(error);
             });
@@ -695,9 +701,11 @@ define('pgadmin.node.server', [
             // Load dashboard
             pgBrowser.Events.trigger('pgadmin-browser:tree:selected', _item, _data, node);
 
-            /* Call enable/disable menu function after database is connected.
-             To make sure all the menus for database is in the right state */
-            pgBrowser.enable_disable_menus(_item);
+            /* Refresh the menus after the server is connected, so that they
+             are in the right state. They always belong to the selected node,
+             which may not be this server if it was connected by expanding
+             it, so do not pass the server's item here. */
+            pgBrowser.enable_disable_menus();
 
             /* Below code is added to show the error message if
                connection is successful, but there is an error to
