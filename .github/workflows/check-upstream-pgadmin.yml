@@ -96,7 +96,7 @@ jobs:
             echo "| Update needed | **${NEWER}** |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Skip if a sync PR for this release already exists
+      - name: Skip if this release is already in flight
         if: steps.compare.outputs.newer == 'true'
         id: existing
         env:
@@ -104,11 +104,20 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="${{ steps.compare.outputs.branch }}"
+
           # --state all: once a sync PR for this tag is opened (even if later
           # closed without merging), we do not nag again for the same release.
           COUNT="$(gh pr list --head "${BRANCH}" --state all --json number --jq 'length')"
-          if [ "${COUNT}" != "0" ]; then
-            echo "A sync PR for ${BRANCH} already exists; nothing to do."
+
+          # Also skip if the sync branch already exists on the remote. When org
+          # policy blocks Actions from opening the PR, the branch is pushed but
+          # no PR exists; without this check the next run would re-merge and fail
+          # to push (non-fast-forward). The existing branch already carries the
+          # merge for a human to open/resolve.
+          BRANCH_EXISTS="$(git ls-remote --heads origin "${BRANCH}" | wc -l | tr -d ' ')"
+
+          if [ "${COUNT}" != "0" ] || [ "${BRANCH_EXISTS}" != "0" ]; then
+            echo "Sync for ${BRANCH} is already in flight (pr=${COUNT}, branch=${BRANCH_EXISTS}); nothing to do."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -230,9 +239,38 @@ jobs:
             TITLE="${TITLE} — CONFLICTS"
           fi
 
-          gh pr create \
-            --draft \
-            --base master \
-            --head "${BRANCH}" \
-            --title "${TITLE}" \
-            --body-file "${BODY_FILE}"
+          # Try to auto-open the draft PR. Some orgs disable "Allow GitHub
+          # Actions to create and approve pull requests", which blocks this even
+          # with pull-requests: write. In that case we don't fail the run -- the
+          # sync branch is already pushed, so we emit a one-click "open PR" link
+          # in the job summary and finish green.
+          NEW_PR_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/master...${BRANCH}?expand=1"
+          if gh pr create \
+               --draft \
+               --base master \
+               --head "${BRANCH}" \
+               --title "${TITLE}" \
+               --body-file "${BODY_FILE}"; then
+            echo "Draft PR created."
+          else
+            echo "::warning::Could not auto-create the PR (org policy likely blocks Actions from creating PRs). The sync branch is pushed; open the PR manually via the link in the job summary."
+            {
+              echo "### ⚠️ Open the sync PR manually"
+              echo ""
+              echo "Branch \`${BRANCH}\` is pushed, but this workflow could not open the PR automatically (the org's \"Allow GitHub Actions to create and approve pull requests\" setting is off)."
+              echo ""
+              echo "**[→ Open the draft PR](${NEW_PR_URL})** &nbsp; (set it to **draft** on the create screen)"
+              echo ""
+              echo "Suggested title:"
+              echo ""
+              echo '```'
+              echo "${TITLE}"
+              echo '```'
+              echo ""
+              echo "<details><summary>Suggested PR body</summary>"
+              echo ""
+              cat "${BODY_FILE}"
+              echo ""
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
