@@ -129,30 +129,45 @@ jobs:
           git fetch --no-tags upstream "refs/tags/${TAG}:refs/tags/${TAG}"
 
           git checkout -b "${BRANCH}"
+          BASE_SHA="$(git rev-parse HEAD)"
 
+          # Merge but hold the commit so we can neutralize the workflow dir first.
+          # --no-ff guarantees a real merge commit (both parents) even in the
+          # unlikely fast-forward case.
           set +e
-          git merge --no-edit "refs/tags/${TAG}"
-          RC=$?
+          git merge --no-commit --no-ff --no-edit "refs/tags/${TAG}"
           set -e
 
-          if [ "${RC}" -eq 0 ]; then
-            echo "conflicts=false" >> "$GITHUB_OUTPUT"
-            echo "conflict_files=" >> "$GITHUB_OUTPUT"
-            echo "Clean merge."
-          else
-            CONFLICTS="$(git diff --name-only --diff-filter=U)"
+          # This fork runs its own CI and must never import upstream's
+          # .github/workflows (they target the upstream project, and the default
+          # GITHUB_TOKEN is refused when a push creates/updates workflow files).
+          # Reset the whole workflows dir back to the fork's version: drop any
+          # upstream additions/modifications, keep ours. This also resolves every
+          # modify/delete conflict under that path in the fork's favour.
+          git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
+          git checkout "${BASE_SHA}" -- .github/workflows
+
+          # Whatever is still unmerged now is a genuine source conflict.
+          CONFLICTS="$(git diff --name-only --diff-filter=U)"
+          git add -A
+
+          if [ -n "${CONFLICTS}" ]; then
             echo "Merge produced conflicts in:"
             echo "${CONFLICTS}"
             # Commit the conflicted tree (markers included) so the branch is
             # pushable and a human can resolve it in the PR.
-            git add -A
-            git commit --no-edit -m "Merge upstream ${TAG} into $(git rev-parse --abbrev-ref HEAD) (CONFLICTS — manual resolution required)"
+            git commit -m "Merge upstream ${TAG} (CONFLICTS — manual resolution required); fork .github/workflows preserved"
             echo "conflicts=true" >> "$GITHUB_OUTPUT"
             {
               echo "conflict_files<<EOF"
               echo "${CONFLICTS}"
               echo "EOF"
             } >> "$GITHUB_OUTPUT"
+          else
+            echo "Clean merge (fork .github/workflows preserved)."
+            git commit -m "Merge upstream ${TAG}; fork .github/workflows preserved"
+            echo "conflicts=false" >> "$GITHUB_OUTPUT"
+            echo "conflict_files=" >> "$GITHUB_OUTPUT"
           fi
 
           git push origin "${BRANCH}"
@@ -179,6 +194,9 @@ jobs:
             echo ""
             echo "- Upstream changes: ${COMPARE_URL}"
             echo "- Release notes: https://www.pgadmin.org/docs/pgadmin4/latest/release_notes_${UPSTREAM//./_}.html"
+            echo ""
+            echo "> [!NOTE]"
+            echo "> Upstream's \`.github/workflows/\` changes were intentionally **skipped** — this fork runs its own CI and does not use the upstream project's workflows. If upstream changed something there you care about, review it separately via the compare link above."
             echo ""
             if [ "${CONFLICTS}" = "true" ]; then
               echo "> [!WARNING]"
