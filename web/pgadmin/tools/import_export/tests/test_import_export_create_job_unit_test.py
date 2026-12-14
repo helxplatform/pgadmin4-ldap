@@ -9,12 +9,15 @@
 
 import json
 import os
+import unittest
+from types import SimpleNamespace
 
 from pgadmin.utils.route import BaseTestGenerator
 from regression import parent_node_dict
 from pgadmin.utils import server_utils, does_utility_exist
 from pgadmin.browser.server_groups.servers.databases.tests import utils as \
     database_utils
+from psycopg.conninfo import conninfo_to_dict
 from unittest.mock import patch, MagicMock
 from config import PG_DEFAULT_DRIVER
 
@@ -115,6 +118,25 @@ class IEQueryParensBalancedTest(BaseTestGenerator):
         ('Unbalanced: scs=on backslash-quote RCE bypass (CVE)',
          dict(query="SELECT 'a\\') TO PROGRAM 'echo pwned' x'",
               expected=False)),
+        # CVE regression: the mirror image of the case above, in a
+        # double-quoted identifier. strtokx applies its escape
+        # character to whichever quote opened the token, so with
+        # standard_conforming_strings=off the \\" in "a\\"b" is an
+        # escaped quote to psql and the identifier runs on to the
+        # next quote, whereas the old parser closed the identifier
+        # at that quote, opened a second one, and so believed the
+        # ')' was quoted. psql sees it live, closes the wrapping
+        # \\copy (...) context and honours the TO PROGRAM clause,
+        # which popen()s before the backend ever rejects the SQL.
+        # An ordinary role can set scs=off on itself, so this needs
+        # no privileged database access.
+        ('Unbalanced: scs=off backslash-quote identifier bypass',
+         dict(query='SELECT "a\\"b"c) TO PROGRAM \'echo pwned\' x"',
+              expected=False)),
+        ('Rejected: backslash inside double-quoted identifier',
+         dict(query='SELECT "a\\b" FROM t', expected=False)),
+        ('Balanced: doubled quote inside identifier',
+         dict(query='SELECT "a""b)" FROM t', expected=True)),
     ]
 
     def runTest(self):
@@ -246,6 +268,283 @@ class IECreateJobInjectionTest(BaseTestGenerator):
              url=import_export_url,
              expected_status_code=400,
          )),
+        ('Reject invalid reject_limit value: injection',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit="5); \\! id",
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject invalid reject_limit value: zero',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit=0,
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject invalid reject_limit value: negative',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit='-1',
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject invalid reject_limit value: boolean',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit=True,
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject invalid reject_limit value: too large',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit='9223372036854775808',
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject invalid reject_limit value: too many digits',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 on_error='ignore',
+                 reject_limit='9' * 5000,
+                 columns=[],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        # Windows still builds a \\copy command, which psql splits by the
+        # client encoding; see _has_non_ascii_text().
+        ('Reject a non-ASCII query on Windows in server mode',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_export_inject.csv',
+                 format='csv',
+                 is_import=False,
+                 is_query_export=True,
+                 database='postgres',
+                 query="SELECT '\u4e2d' AS a",
+             ),
+             is_win=True,
+             server_mode=True,
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        ('Reject a non-ASCII column name on Windows in server mode',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_inject.csv',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='public',
+                 table='test_table',
+                 columns=['c\u00f6l'],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             is_win=True,
+             server_mode=True,
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        # A malicious server can push the same client-encoding trick to
+        # code execution on the user's own machine in desktop mode too,
+        # not only on a shared pgAdmin host, so the refusal must not be
+        # limited to server mode.
+        ('Reject a non-ASCII query on Windows in desktop mode',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_export_inject.csv',
+                 format='csv',
+                 is_import=False,
+                 is_query_export=True,
+                 database='postgres',
+                 query="SELECT '\u4e2d' AS a",
+             ),
+             is_win=True,
+             server_mode=False,
+             url=import_export_url,
+             expected_status_code=400,
+         )),
+        # A non-ASCII filename only breaks the \copy command rather than
+        # running code, but psql still parses it under the same
+        # client-encoding ambiguity, so it is refused too.
+        ('Reject a non-ASCII filename on Windows in server mode',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_\u00e9xport.csv',
+                 format='csv',
+                 is_import=False,
+                 is_query_export=True,
+                 database='postgres',
+                 query="SELECT 1 AS a",
+             ),
+             is_win=True,
+             server_mode=True,
+             url=import_export_url,
+             expected_status_code=400,
+         )),
     ]
 
     def setUp(self):
@@ -270,13 +569,17 @@ class IECreateJobInjectionTest(BaseTestGenerator):
         if ret_val is not None:
             self.skipTest(ret_val)
 
+    # These scenarios use made-up file names, so run without the server
+    # mode symbolic link protection (see test_import_export_symlink_race).
+    @patch('pgadmin.misc.file_manager._refuses_leaf_symlinks',
+           return_value=False)
     @patch('pgadmin.tools.import_export.Server')
     @patch('pgadmin.tools.import_export.filename_with_file_manager_path')
     @patch('pgadmin.tools.import_export.BatchProcess')
     @patch('pgadmin.utils.driver.{0}.server_manager.ServerManager.'
            'export_password_env'.format(PG_DEFAULT_DRIVER))
     def runTest(self, export_password_env_mock, batch_process_mock,
-                filename_mock, server_mock):
+                filename_mock, server_mock, gate_mock):
         class TestMockServer():
             def __init__(self, name, host, port, id, username,
                          maintenance_db):
@@ -308,9 +611,21 @@ class IECreateJobInjectionTest(BaseTestGenerator):
 
         url = self.url.format(self.server_id)
 
-        response = self.tester.post(url,
-                                    data=json.dumps(self.params),
-                                    content_type='html/json')
+        import config
+        import pgadmin.tools.import_export as ie
+        # Patch only this module's own reference to config, not the real
+        # global object: the module reads just config.SERVER_MODE, and
+        # patching the real object would also flip SERVER_MODE for the
+        # connection manager used by this same request, which needs a
+        # crypt key that isn't set up in this test and fails with 503
+        # before the view ever reaches its own SERVER_MODE check.
+        fake_config = SimpleNamespace(
+            SERVER_MODE=getattr(self, 'server_mode', config.SERVER_MODE))
+        with patch.object(ie, 'IS_WIN', getattr(self, 'is_win', ie.IS_WIN)), \
+                patch.object(ie, 'config', fake_config):
+            response = self.tester.post(url,
+                                        data=json.dumps(self.params),
+                                        content_type='html/json')
         self.assertEqual(response.status_code, self.expected_status_code)
 
         # BatchProcess should NOT have been called for injection attempts
@@ -350,12 +665,15 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 'export_test_schema', 'export_test_table',
                                 'WITH', 'FORMAT csv', 'QUOTE \\\'"\\\'',
                                 'ESCAPE \\\'\\\'\\\'\\\''],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
                                     'FORCE_NOT_NULL', 'FORCE_NULL'],
+             # Passed as a connection string so a service file's dbname
+             # cannot override it.
+             expected_dbname='dbname=postgres',
              expected_exit_code=[0, None]
          )),
         ('When export file with csv file, header, delimiter=tab, '
@@ -388,7 +706,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_01"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_01',
                                 'export_test_table_01', 'WITH',
                                 'FORMAT csv', 'HEADER',
                                 'ENCODING \\\'LATIN1\\\'',
@@ -427,7 +745,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_01"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_01',
                                 'export_test_table_01', 'WITH', 'FORMAT csv',
                                 'FORCE_QUOTE (test_col_010)'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
@@ -464,7 +782,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_01"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_01',
                                 'export_test_table_01', 'WITH', 'FORMAT csv',
                                 'FORCE_QUOTE *'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
@@ -502,7 +820,7 @@ class IECreateJobTest(BaseTestGenerator):
              server_max_version=119999,
              skip_msg="OIDs not supported by EPAS/PG 12.0 and above.",
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_02',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_02',
                                 'export_test_table_02', 'UTF8',
                                 'OIDS'],
              not_expected_cmd_opts=[],
@@ -537,7 +855,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_02"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_02',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_02',
                                 'export_test_table_02', 'WITH',
                                 'FORMAT binary', 'ENCODING \'UTF8\''],
              not_expected_cmd_opts=['FORMAT csv', 'FORMAT text', 'HEADER',
@@ -575,7 +893,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_03"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_03',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_03',
                                 'export_test_table_03', 'WITH',
                                 'FORMAT text', 'DELIMITER \'|\'',
                                 'ENCODING \'ISO_8859_6\'', 'NULL \'abcd\''],
@@ -613,7 +931,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_04"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'test_schema_04',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'test_schema_04',
                                 'export_test_table_04', 'WITH',
                                 'FORMAT binary', 'ENCODING \'ISO_8859_6\''],
              not_expected_cmd_opts=['FORMAT csv', 'FORMAT text', 'HEADER',
@@ -648,7 +966,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'WITH',
                                 'export_test_schema', 'export_test_table',
                                 'WITH', 'FORMAT csv', 'QUOTE \\\'"\\\'',
                                 'ESCAPE \\\'\\\'\\\'\\\''],
@@ -685,7 +1003,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_01"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_01',
                                 'export_test_table_01', 'WITH',
                                 'FORMAT csv', 'HEADER',
                                 'ENCODING \\\'LATIN1\\\'',
@@ -723,7 +1041,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_01"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_01',
                                 'export_test_table_01', 'WITH',
                                 'FORCE_NOT_NULL (test_col_010)',
                                 'FORCE_NULL (test_col_011)'],
@@ -764,7 +1082,7 @@ class IECreateJobTest(BaseTestGenerator):
              skip_msg="FORCE_NOT_NULL * and FORCE_NULL * syntax is available "
                       "from PG/EPAS 17 and above.",
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_01',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_01',
                                 'export_test_table_01', 'WITH',
                                 'FORCE_NOT_NULL *', 'FORCE_NULL *'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text',
@@ -800,7 +1118,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_02"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_02',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_02',
                                 'export_test_table_02', 'WITH',
                                 'FORMAT binary', 'ENCODING \'UTF8\''],
              not_expected_cmd_opts=['FORMAT csv', 'FORMAT text',
@@ -836,7 +1154,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_03"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_03',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_03',
                                 'export_test_table_03', 'WITH',
                                 'FORMAT text', 'DELIMITER \'|\'',
                                 'ENCODING \'ISO_8859_6\'', 'NULL \'abcd\''],
@@ -871,7 +1189,7 @@ class IECreateJobTest(BaseTestGenerator):
                  table="export_test_table_04"
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'FROM', 'test_schema_04',
+             expected_cmd_opts=['--command', 'COPY', 'FROM', 'test_schema_04',
                                 'export_test_table_04', 'WITH',
                                 'FORMAT binary', 'ENCODING \'ISO_8859_6\''],
              not_expected_cmd_opts=['FORMAT csv', 'FORMAT text',
@@ -903,7 +1221,7 @@ class IECreateJobTest(BaseTestGenerator):
                  query='select * from export_test_table',
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 '(select * from export_test_table)'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
                                     'FORCE_NOT_NULL', 'FORCE_NULL'],
@@ -935,7 +1253,7 @@ class IECreateJobTest(BaseTestGenerator):
                  query='select * from export_test_table',
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 'FORMAT csv', 'HEADER',
                                 'ENCODING \\\'LATIN1\\\'',
                                 'DELIMITER E\\\'\\\\t\\\'',
@@ -972,7 +1290,7 @@ class IECreateJobTest(BaseTestGenerator):
 
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 'FORMAT csv', 'FORCE_QUOTE (test_col_010)',
                                 '(select * from export_test_table)'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
@@ -1006,7 +1324,7 @@ class IECreateJobTest(BaseTestGenerator):
                  force_quote_columns=['*', 'test_col_011'],
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 'FORMAT csv', 'FORCE_QUOTE *',
                                 '(select * from export_test_table)'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
@@ -1038,7 +1356,7 @@ class IECreateJobTest(BaseTestGenerator):
                  query='select * from export_test_table',
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 '(select * from export_test_table)'],
              not_expected_cmd_opts=['FORMAT binary', 'FORMAT text', 'DEFAULT',
                                     'FORCE_NOT_NULL', 'FORCE_NULL'],
@@ -1069,13 +1387,104 @@ class IECreateJobTest(BaseTestGenerator):
                  query='select * from export_test_table_02',
              ),
              url=import_export_url,
-             expected_cmd_opts=['--command', 'copy', 'TO', 'WITH',
+             expected_cmd_opts=['--command', 'COPY', 'TO', 'WITH',
                                 'FORMAT binary', 'ENCODING \'UTF8\'',
                                 '(select * from export_test_table_02)'],
              not_expected_cmd_opts=['FORMAT csv', 'FORMAT text', 'HEADER',
                                     'DELIMITER', 'QUOTE', 'ESCAPE',
                                     'FORCE_QUOTE_COLUMNS', 'NULL',
                                     'DEFAULT', 'FORCE_NOT_NULL', 'FORCE_NULL'],
+             expected_exit_code=[0, None]
+         )),
+        # psql must never parse a query or name containing non-ASCII text:
+        # under a multibyte client encoding it could read the closing quote
+        # as part of a character and run TO PROGRAM.
+        ('When export using a query with non-ASCII text',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_export_file_06',
+                 format='csv',
+                 is_import=False,
+                 database='postgres',
+                 is_query_export=True,
+                 query="SELECT '\u4e2d' AS a, 'x) TO PROGRAM 'echo pwned' --'",
+             ),
+             url=import_export_url,
+             expected_cmd_opts=['--quiet', '--output', '--command',
+                                "COPY (SELECT '\u4e2d' AS a, 'x) TO PROGRAM",
+                                'TO STDOUT WITH'],
+             not_expected_cmd_opts=['\\copy'],
+             expected_exit_code=[0, None]
+         )),
+        ('When import file into a table with non-ASCII names',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='test_import_file_09',
+                 format='csv',
+                 is_import=True,
+                 database='postgres',
+                 schema='sch\u00e9ma',
+                 table='t\u4e2d',
+                 columns=['c\u00f6l'],
+                 not_null_columns=[],
+                 null_columns=[],
+                 force_quote_columns=[],
+             ),
+             url=import_export_url,
+             expected_cmd_opts=['--command', 'COPY',
+                                'c\u00f6l', 'FROM STDIN WITH'],
+             not_expected_cmd_opts=['\\copy', '--output',
+                                    'test_import_file_09'],
+             expected_exit_code=[0, None]
+         )),
+        # psql treats an --output name starting with '|' as a command to
+        # pipe to rather than a file to open; a relative name must never
+        # reach it that way (see output_args() in create_import_export_job).
+        ('When exporting to a filename starting with a pipe character',
+         dict(
+             class_params=dict(
+                 sid=1,
+                 name='test_export_server',
+                 port=5444,
+                 host='localhost',
+                 database='postgres',
+                 bfile='test_export',
+                 username='postgres'
+             ),
+             params=dict(
+                 filename='|touch /tmp/pwned',
+                 format='csv',
+                 is_import=False,
+                 database='postgres',
+                 is_query_export=True,
+                 query='select 1 as a',
+             ),
+             url=import_export_url,
+             # The product prefixes the platform's own separator
+             # ('.\\' on Windows), and the command is checked as the repr
+             # of its argument list, so repr() the expected name too.
+             expected_cmd_opts=[
+                 "--output', {0!r}".format(
+                     os.path.join('.', '|touch /tmp/pwned'))],
+             not_expected_cmd_opts=["--output', '|touch /tmp/pwned'"],
              expected_exit_code=[0, None]
          )),
     ]
@@ -1103,6 +1512,15 @@ class IECreateJobTest(BaseTestGenerator):
         if ret_val is not None:
             self.skipTest(ret_val)
 
+    # These scenarios use made-up file names, so run without the server
+    # mode symbolic link protection (see test_import_export_symlink_race).
+    # The commands expected are those built everywhere but Windows, and
+    # the file an import reads is not opened.
+    @patch('pgadmin.tools.import_export._open_stdin_file',
+           side_effect=lambda path: os.open(os.devnull, os.O_RDONLY))
+    @patch('pgadmin.tools.import_export.IS_WIN', False)
+    @patch('pgadmin.misc.file_manager._refuses_leaf_symlinks',
+           return_value=False)
     @patch('pgadmin.tools.import_export.Server')
     @patch('pgadmin.tools.import_export.IEMessage')
     @patch('pgadmin.tools.import_export.filename_with_file_manager_path')
@@ -1110,7 +1528,8 @@ class IECreateJobTest(BaseTestGenerator):
     @patch('pgadmin.utils.driver.{0}.server_manager.ServerManager.'
            'export_password_env'.format(PG_DEFAULT_DRIVER))
     def runTest(self, export_password_env_mock, batch_process_mock,
-                filename_mock, ie_message_mock, server_mock):
+                filename_mock, ie_message_mock, server_mock,
+                gate_mock, open_stdin_mock):
         class TestMockServer():
             def __init__(self, name, host, port, id, username,
                          maintenance_db):
@@ -1183,3 +1602,104 @@ class IECreateJobTest(BaseTestGenerator):
                     opt,
                     arg
                 )
+        if getattr(self, 'expected_dbname', None):
+            args = batch_process_mock.call_args_list[0][1]['args']
+            self.assertIn('--dbname', args)
+            # In server mode the client credential files follow the
+            # database in the string; see utility_conninfo().
+            self.assertEqual(
+                {k: v for k, v in conninfo_to_dict(
+                    args[args.index('--dbname') + 1]).items()
+                 if k not in ('passfile', 'sslcert', 'sslkey')},
+                conninfo_to_dict(self.expected_dbname))
+
+
+class IECreateJobDatabaseRequiredTest(BaseTestGenerator):
+    """An import or export without a target database must be rejected up
+    front, before any job is created, rather than letting libpq pick one."""
+
+    import_export_url = '/import_export/job/{0}'
+
+    scenarios = [
+        ('When export with an empty database name',
+         dict(
+             params=dict(
+                 filename='test_export_file.csv',
+                 format='csv',
+                 is_import=False,
+                 schema='public',
+                 table='test_table',
+                 database=''
+             ),
+             url=import_export_url
+         )),
+        ('When import with a null database name',
+         dict(
+             params=dict(
+                 filename='test_import_file.csv',
+                 format='csv',
+                 is_import=True,
+                 schema='public',
+                 table='test_table',
+                 database=None
+             ),
+             url=import_export_url
+         )),
+        ('When export without a database name',
+         dict(
+             params=dict(
+                 filename='test_export_file.csv',
+                 format='csv',
+                 is_import=False,
+                 schema='public',
+                 table='test_table'
+             ),
+             url=import_export_url
+         )),
+    ]
+
+    @patch('pgadmin.tools.import_export.BatchProcess')
+    def runTest(self, batch_process_mock):
+        self.server_id = parent_node_dict["server"][-1]["server_id"]
+        url = self.url.format(self.server_id)
+
+        response = self.tester.post(url,
+                                    data=json.dumps(self.params),
+                                    content_type='html/json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.data)['errormsg'],
+                         'Database parameter is required.')
+        self.assertFalse(batch_process_mock.called)
+
+
+class IEUnsafeNonAsciiFilenameTestCase(unittest.TestCase):
+    """_has_unsafe_non_ascii_filename() checks the whole filename in
+    server mode (a hostile server could shape the path), but only near a
+    closing quote in desktop mode (the path is the user's own choice, so
+    a non-ASCII folder name used normally -- far from any quote -- must
+    not be refused needlessly)."""
+
+    def test_ascii_filename_is_never_unsafe(self):
+        self._check(SERVER_MODE=True, filename='export.csv', unsafe=False)
+        self._check(SERVER_MODE=False, filename='export.csv', unsafe=False)
+
+    def test_server_mode_refuses_any_non_ascii_byte(self):
+        self._check(SERVER_MODE=True,
+                    filename='C:\\Users\\J\u00fcrgen\\export.csv',
+                    unsafe=True)
+
+    def test_desktop_mode_allows_a_non_ascii_folder_far_from_a_quote(self):
+        self._check(SERVER_MODE=False,
+                    filename='C:\\Users\\J\u00fcrgen\\export.csv',
+                    unsafe=False)
+
+    def test_desktop_mode_refuses_non_ascii_next_to_a_quote(self):
+        self._check(SERVER_MODE=False, filename="export\u00e9'.csv",
+                    unsafe=True)
+
+    def _check(self, SERVER_MODE, filename, unsafe):
+        import pgadmin.tools.import_export as ie
+        with patch.object(ie, 'config', SimpleNamespace(
+                SERVER_MODE=SERVER_MODE)):
+            self.assertEqual(
+                ie._has_unsafe_non_ascii_filename(filename), unsafe)

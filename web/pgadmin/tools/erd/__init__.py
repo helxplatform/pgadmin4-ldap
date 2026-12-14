@@ -32,7 +32,8 @@ from pgadmin.utils.constants import PREF_LABEL_KEYBOARD_SHORTCUTS, \
     PREF_LABEL_OPTIONS
 from .utils import ERDHelper
 from pgadmin.utils.exception import ConnectionLost
-from pgadmin.authenticate import socket_permissions_required
+from pgadmin.authenticate import socket_login_required, \
+    socket_permissions_required
 from pgadmin.tools.user_management.PgAdminPermissions import AllPermissionTypes
 from ... import socketio
 
@@ -607,6 +608,10 @@ def initialize_erd(trans_id, sgid, sid, did):
     try:
         conn = _get_connection(sid, did, trans_id, data.get('db_name', None))
     except ConnectionLost as e:
+        # Report the saved-password state so the password prompt's
+        # "Save Password" checkbox reflects the record that will be updated.
+        from pgadmin.tools.sqleditor import _get_save_password_target
+        erd_server = get_server(sid)
         return make_json_response(
             success=0,
             status=428,
@@ -615,6 +620,9 @@ def initialize_erd(trans_id, sgid, sid, did):
                     "server_type":data.get('server_type', None),
                     "errmsg": str(e),
                     "prompt_password": True,
+                    "save_password": bool(
+                        erd_server is not None and
+                        _get_save_password_target(erd_server).save_password),
                     "allow_save_password": True
                     if ALLOW_SAVE_PASSWORD and
                     session.get('allow_save_password', None) else False,
@@ -767,6 +775,7 @@ def sql(trans_id, sgid, sid, did):
 
 
 @socketio.on('connect', namespace=SOCKETIO_NAMESPACE)
+@socket_login_required
 def connect():
     """
     Connect to the server through socket.

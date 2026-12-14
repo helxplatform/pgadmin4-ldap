@@ -44,6 +44,9 @@ from branding import APP_NAME, APP_ICON, APP_COPYRIGHT, APP_PATH, \
 HELP_PATH = '../../../docs/en_US/_build/html/'
 
 # Languages we support in the UI
+# Babel's locale data for other languages is removed from the packages by
+# pkg/prune_site_packages.py, which parses this assignment, so it must stay a
+# plain dict literal.
 LANGUAGES = {
     'en': 'English',
     'zh_Hans_CN': 'Chinese (Simplified)',
@@ -59,7 +62,8 @@ LANGUAGES = {
     'pt_BR': 'Portuguese (Brazilian)',
     'ru': 'Russian',
     'es': 'Spanish',
-    'sv': 'Swedish'
+    'sv': 'Swedish',
+    'uk': 'Ukrainian'
 }
 
 # DO NOT CHANGE UNLESS YOU KNOW WHAT YOU ARE DOING!
@@ -387,6 +391,19 @@ ALLOW_SAVE_PASSWORD = True
 # Maximum number of history queries stored per user/server/database
 MAX_QUERY_HIST_STORED = 20
 
+# Maximum length, in characters, of the query text the query tool will
+# offer autocomplete suggestions for. Suggestions are worked out by parsing
+# the whole text, which takes longer the larger it is, so beyond this length
+# none are offered -- silently, with no error, so text past the limit just
+# stops getting suggestions as it's typed. Set to 0 or None to remove the
+# limit, which is not recommended in server mode; a negative value instead
+# disables suggestions altogether (every query is "too long"). 50000
+# characters of ordinary text (not specially crafted) can already cost over
+# a second of CPU time to parse on every keystroke; 15000 keeps that well
+# under what feels instant while still covering all but unusually large
+# pasted text.
+AUTOCOMPLETE_MAX_QUERY_LENGTH = 15000
+
 ##########################################################################
 # Server-side session storage path
 #
@@ -429,6 +446,10 @@ SESSION_DIGEST_METHOD = 'hashlib.sha256'
 # These settings are used when running in web server mode for confirming
 # and resetting passwords etc.
 # See: http://pythonhosted.org/Flask-Mail/ for more info
+# Set MAIL_SERVER to '' or None to turn email off. Password recovery needs
+# email, so the "Forgotten your password?" link is then hidden and the
+# password recovery pages are refused. The 'email' method of two-factor
+# authentication is not offered either.
 MAIL_SERVER = 'localhost'
 MAIL_PORT = 25
 MAIL_USE_SSL = False
@@ -475,8 +496,14 @@ UPGRADE_CHECK_URL = 'https://www.pgadmin.org/versions.json'
 # What key should we look at in the upgrade data file?
 UPGRADE_CHECK_KEY = 'pgadmin4'
 
-# Which CA file should we use?
-# Default to cacert.pem in the same directory as config.py et al.
+# Which CA file should pgAdmin's own outbound HTTPS requests (upgrade check,
+# AI assistant, cloud deployment, OAuth2) verify against?
+# Default to cacert.pem in the same directory as config.py et al. If that file
+# does not exist, certifi's bundle is used instead, so a server with a
+# certificate from a private CA (such as a self-hosted Ollama) needs CA_FILE
+# pointing at a bundle that includes that CA. Set to None to use Python's
+# default CA store (normally the system store), except for OAuth2, which then
+# uses the requests library's own bundle.
 CA_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)),
                        "cacert.pem")
 
@@ -487,6 +514,10 @@ CHECK_SUPPORTED_BROWSER = True
 # Storage Manager storage url config settings
 # If user sets STORAGE_DIR to empty it will show all volumes if platform
 # is Windows, '/' if it is Linux, Mac or any other unix type system.
+#
+# WARNING: an empty STORAGE_DIR exposes the whole filesystem to users in
+# server mode, so the guard that stops the binary path from pointing into
+# the storage directories (CWE-426) cannot protect that configuration.
 
 # For example:
 # 1. STORAGE_DIR = get_drive("C") or get_drive() # return C:/ by default
@@ -523,13 +554,15 @@ DEFAULT_BINARY_PATHS = {
     "pg-16": "",
     "pg-17": "",
     "pg-18": "",
+    "pg-19": "",
     "ppas": "",
     "ppas-13": "",
     "ppas-14": "",
     "ppas-15": "",
     "ppas-16": "",
     "ppas-17": "",
-    "ppas-18": ""
+    "ppas-18": "",
+    "ppas-19": ""
 }
 
 ##########################################################################
@@ -545,13 +578,15 @@ FIXED_BINARY_PATHS = {
     "pg-16": "",
     "pg-17": "",
     "pg-18": "",
+    "pg-19": "",
     "ppas": "",
     "ppas-13": "",
     "ppas-14": "",
     "ppas-15": "",
     "ppas-16": "",
     "ppas-17": "",
-    "ppas-18": ""
+    "ppas-18": "",
+    "ppas-19": ""
 }
 
 ##########################################################################
@@ -862,6 +897,25 @@ KERBEROS_CCACHE_DIR = os.path.join(DATA_DIR, 'krbccache')
 
 AZURE_CREDENTIAL_CACHE_DIR = os.path.join(DATA_DIR, 'azurecredentialcache')
 
+#############################################################################
+# pgEdge Starfleet API base URL, used by the cloud deployment wizard
+#############################################################################
+
+STARFLEET_API_URL = 'https://api.pgedge.com'
+
+# The Auth0 applications used for "Sign in with pgEdge" in the deployment
+# wizard, keyed by STARFLEET_API_URL. Sign-in uses the OAuth 2.0 device
+# authorization grant, so the application must allow that grant. The
+# option is offered only when STARFLEET_API_URL has an entry here; API
+# client credentials can always be used instead.
+STARFLEET_AUTH0_APPS = {
+    'https://api.pgedge.com': {
+        'domain': 'auth.pgedge.com',
+        'audience': 'https://api.pgedge.com',
+        'client_id': 'mJZvmrAOHlPBmepbSngoI86jwYIEVWpF',
+    },
+}
+
 ##########################################################################
 # OAuth2 Configuration
 ##########################################################################
@@ -926,6 +980,35 @@ OAUTH2_CONFIG = [
         #     'wids': ["cf1c38e5-3621-4004-a7cb-879624dced7c"],
         # }
         'OAUTH2_ADDITIONAL_CLAIMS': None,
+        # The claim listing the server groups whose shared servers the user
+        # may see (ID token first, then userinfo). When set, shared servers
+        # owned by other users are only visible if their server group's name
+        # is in the claim; if the claim is missing, none are. The user's own
+        # servers are unaffected. Names are matched exactly, and the claim
+        # is only read at login.
+        # Without mapping, claim values are treated as server group names.
+        # Example:
+        # 'OAUTH2_SERVER_GROUP_CLAIM': 'pgadmin_server_groups',
+        # Optional mapping from claim value -> server group name(s):
+        # 'OAUTH2_SERVER_GROUP_CLAIM_MAPPING': {
+        #     'readonly': ['RO Server 1', 'RO Server 2']
+        # },
+        'OAUTH2_SERVER_GROUP_CLAIM': None,
+        'OAUTH2_SERVER_GROUP_CLAIM_MAPPING': None,
+        # The claim used to set the pgAdmin role of the user at each login
+        # (ID token first, then userinfo). Requires
+        # OAUTH2_ROLE_CLAIM_MAPPING, which maps claim values to role names.
+        # The first entry whose value is in the claim wins, so list more
+        # privileged roles first; if none matches, the user gets the 'User'
+        # role. Roles assigned in the pgAdmin UI are overwritten at the next
+        # login.
+        # Example:
+        # 'OAUTH2_ROLE_CLAIM': 'groups',
+        # 'OAUTH2_ROLE_CLAIM_MAPPING': {
+        #     'pgadmin-admins': 'Administrator'
+        # },
+        'OAUTH2_ROLE_CLAIM': None,
+        'OAUTH2_ROLE_CLAIM_MAPPING': None,
         # Set this variable to False to disable SSL certificate verification
         # for OAuth2 provider.
         # This may need to set False, in case of self-signed certificates.
@@ -935,7 +1018,14 @@ OAUTH2_CONFIG = [
         # Example for keycloak:
         # 'OAUTH2_LOGOUT_URL':
         # 'https://example.com/realms/master/protocol/openid-connect/logout?post_logout_redirect_uri={redirect_uri}&id_token_hint={id_token}'
-        'OAUTH2_LOGOUT_URL': None
+        'OAUTH2_LOGOUT_URL': None,
+        # Set this variable to True, for a Microsoft Entra ID provider, to
+        # let the users who log in through it connect to Azure Database for
+        # PostgreSQL with the 'entra' server authentication method. pgAdmin
+        # then gets a database token On-Behalf-Of the user's login. It needs
+        # the pgAdmin app registration to expose its own API scope, which
+        # OAUTH2_SCOPE must include, and a client secret. Server mode only.
+        'OAUTH2_ENTRA_OBO_ENABLED': False
     }
 ]
 
@@ -945,6 +1035,13 @@ OAUTH2_CONFIG = [
 # in this case Admin has to add the user manually in the SQLite database.
 
 OAUTH2_AUTO_CREATE_USER = True
+
+# If set to True, and OAuth2 is the only authentication source with exactly
+# one provider in OAUTH2_CONFIG, users are sent straight to that provider
+# instead of seeing the pgAdmin login page. After logging out, the login
+# page is shown so the provider does not log the user straight back in.
+# Add ?no_auto_login to the login page URL to display it regardless.
+OAUTH2_AUTO_LOGIN = False
 
 ##########################################################################
 # Webserver Configuration
@@ -995,12 +1092,39 @@ MFA_FORCE_REGISTRATION = False
 MFA_SUPPORTED_METHODS = ["email", "authenticator"]
 
 # NOTE: Please set the 'Mail server settings' to use 'email' as two-factor
-#       authentication method.
+#       authentication method. When email is turned off while 'email' is
+#       still in MFA_SUPPORTED_METHODS, a user registered only for 'email'
+#       keeps MFA enforced and can neither log in nor change their methods on
+#       their own: an administrator must re-enable mail, or remove 'email' from
+#       MFA_SUPPORTED_METHODS. Once 'email' is removed from the list, such a
+#       user is treated as having no second factor and is asked to set one
+#       up only if MFA_FORCE_REGISTRATION is True.
 
 # Subject for the email verification code
 # Default: <APP_NAME> - Verification Code
 # e.g.  pgAdmin 4 - Verification Code
 MFA_EMAIL_SUBJECT = None
+
+# Number of wrong entries allowed for one emailed verification code. Once
+# this many wrong codes have been entered, the code is discarded and the user
+# must send a new one. Values below 1 are treated as 1 (the code is discarded
+# after the first wrong entry), so the number of attempts is never unlimited.
+MFA_EMAIL_CODE_MAX_ATTEMPTS = 5
+
+# Number of consecutive wrong verification codes a user may enter, with any
+# two-factor authentication method, before being logged out and made to wait
+# MFA_LOCKOUT_PERIOD seconds before trying again. A correct code resets the
+# count, and so does a pause of MFA_LOCKOUT_PERIOD seconds without an attempt.
+# Values below 1 are treated as 1, so the number of attempts is never
+# unlimited. The count is kept in memory by each pgAdmin process, so it is
+# lost when pgAdmin restarts. Anyone who knows a user's password can use up
+# that user's attempts, and so stop them logging in for MFA_LOCKOUT_PERIOD.
+MFA_MAX_ATTEMPTS = 5
+
+# Number of seconds a user must wait, after MFA_MAX_ATTEMPTS wrong codes,
+# before entering a verification code again. Values below 1 are treated as 1,
+# so 0 is a wait of one second, which is hardly a limit at all.
+MFA_LOCKOUT_PERIOD = 300
 
 ##########################################################################
 # PSQL tool settings
@@ -1046,10 +1170,117 @@ AUTO_DISCOVER_SERVERS = True
 SERVER_HEARTBEAT_TIMEOUT = 30  # In seconds
 
 #############################################################################
+<<<<<<< HEAD
 # ENABLE_SERVER_PASS_EXEC_CMD is used to enable/disable Password exec command
 # field in server properties. This is used to specify a shell command to be
 # executed to retrieve a password to be used for server authentication.
 # This setting applies in both server and desktop mode.
+=======
+# SERVER_PASSEXEC_COMMANDS is an allowlist of named commands that may be used
+# to retrieve a password for server authentication. Users pick a command by
+# name in the server properties; they cannot supply their own. Each value is
+# a list holding the executable followed by its arguments, for example:
+#
+#   SERVER_PASSEXEC_COMMANDS = {
+#       'vault': ['/usr/local/bin/get-pg-pass', '--ttl', '300']
+#   }
+#
+# Commands are run directly, without a shell, so no quoting or substitution
+# is applied to the arguments. Connection details are passed in these
+# environment variables: PGADMIN_PASSEXEC_HOST, PGADMIN_PASSEXEC_PORT,
+# PGADMIN_PASSEXEC_USERNAME, PGADMIN_PASSEXEC_DATABASE,
+# PGADMIN_PASSEXEC_PGADMIN_USER and PGADMIN_PASSEXEC_AUTH_SOURCE. Only the
+# last two identify the pgAdmin user; the host, port, username and database
+# are set by whoever edits the server, so commands must authorise on the
+# pgAdmin identity and treat the other four as untrusted input.
+#
+# These variables describe the server itself, and cannot be changed by a
+# user who does not own it:
+#
+#   PGADMIN_PASSEXEC_SHARED: 'true' if the server is shared and owned by
+#       another pgAdmin user, otherwise 'false' (including for the owner).
+#   PGADMIN_PASSEXEC_SERVER_ID: pgAdmin's numeric id for the server.
+#   PGADMIN_PASSEXEC_SERVER_OWNER and
+#   PGADMIN_PASSEXEC_SERVER_OWNER_AUTH_SOURCE: the pgAdmin user who owns
+#       the server, and how they authenticate.
+#   PGADMIN_PASSEXEC_SERVER_GROUP: the name of the owner's server group
+#       holding the server; for an OAuth2 user restricted by
+#       OAUTH2_SERVER_GROUP_CLAIM, this is the group that granted access.
+#
+# PGADMIN_PASSEXEC_SHARED does not prove that the owner is an
+# administrator, because a server shared before sharing was restricted to
+# administrators may be owned by any user. On a shared server, the host,
+# port and maintenance database are taken from the owner's server, not from
+# the copy kept for each user, whilst PGADMIN_PASSEXEC_USERNAME is each
+# user's own. Every user owns their own server groups and can give them any
+# name, so the group name proves nothing unless the owner is checked too.
+# Commands should decide whether to issue a password based on the pgAdmin
+# user and the server owner, and a command that issues passwords for more
+# than one database role should also check that PGADMIN_PASSEXEC_USERNAME is
+# a role that pgAdmin user may use on that server.
+#
+# Each user also sets their own SSH tunnel on a shared server, and the SSH
+# server decides where a tunnelled connection ends up, so a user who does
+# not own a shared server and whose tunnel host or port differs from the
+# owner's (including using a tunnel when the owner does not, or none when
+# the owner does) is not given any command, whether inherited or chosen by
+# them: a warning is logged and they are prompted for the password instead.
+# The tunnel username is not compared. PGADMIN_PASSEXEC_TUNNEL_HOST and
+# PGADMIN_PASSEXEC_TUNNEL_PORT give the tunnel the connection uses (port 22
+# if none was set), and are empty when there is no tunnel.
+#
+# Names may not start with "__". An empty dictionary (the default) turns the
+# feature off. This setting is applicable only for server mode.
+#
+# Upgrading from a release that allowed free-text commands in server mode:
+# configure this BEFORE the first start after upgrading. On that start, an
+# existing free-text command is converted to the name of the entry whose
+# arguments, joined by single spaces, match it exactly, and every other
+# command is cleared; the clearing cannot be undone. If the dictionary is
+# empty at that start, the conversion is postponed: existing commands stay
+# in the configuration database unused, a warning is logged at each start,
+# and they are converted or cleared on the first start with at least one
+# entry configured.
+#############################################################################
+SERVER_PASSEXEC_COMMANDS = {}
+
+#############################################################################
+# SERVER_PASSEXEC_ENV_PASSTHROUGH lists the names of additional environment
+# variables to pass from pgAdmin's environment to the commands defined in
+# SERVER_PASSEXEC_COMMANDS, for example ['VAULT_ADDR']. The commands do not
+# receive pgAdmin's full environment; they get only PATH, HOME, LANG,
+# LANGUAGE, TZ, TMPDIR, TMP, TEMP, USER, LOGNAME, any LC_* variable (and on
+# Windows, SYSTEMROOT, SYSTEMDRIVE, PATHEXT, COMSPEC and WINDIR), the
+# variables named here, and the PGADMIN_PASSEXEC_* variables, which always
+# take precedence. Do not list variables that hold secrets the commands do
+# not need. This setting is applicable only for server mode.
+#############################################################################
+SERVER_PASSEXEC_ENV_PASSTHROUGH = []
+
+#############################################################################
+# SERVER_MODE_ALLOWED_SERVICES lists the libpq service names that a server
+# may use in server mode, for example ['reporting']. Services are looked up
+# in the connection service file of the account pgAdmin runs as
+# (~/.pg_service.conf, or the file named by PGSERVICEFILE or found in
+# PGSYSCONFDIR), not in a file belonging to the pgAdmin user. A server set
+# to use any other service cannot be saved or connected to. An empty list
+# (the default) allows no services. This setting is applicable only for
+# server mode; any service may be used in desktop mode.
+#
+# WARNING: listing a service shares its credentials with every pgAdmin
+# user. Any user can connect using a listed service, including any
+# password, password file or client certificate its entry names, and can
+# override the entry's host to send that password to a server of their
+# own choosing. psql and the utilities also take the entry's require_auth,
+# gssencmode and gsslib in preference to the settings pgAdmin gives them
+# for Kerberos, so do not set those in a listed service.
+#############################################################################
+SERVER_MODE_ALLOWED_SERVICES = []
+
+#############################################################################
+# DEPRECATED and ignored: free-text password exec commands are never run in
+# server mode. Use SERVER_PASSEXEC_COMMANDS instead.
+>>>>>>> refs/tags/REL-9_20
 #############################################################################
 ENABLE_SERVER_PASS_EXEC_CMD = False
 

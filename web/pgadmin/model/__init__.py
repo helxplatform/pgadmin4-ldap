@@ -34,7 +34,7 @@ import config
 #
 ##########################################################################
 
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 56
 
 ##########################################################################
 #
@@ -319,6 +319,7 @@ class Server(db.Model, UserScopedMixin):
     db_res_type = db.Column(db.String(32), default='databases')
     passexec_cmd = db.Column(db.Text(), nullable=True)
     passexec_expiration = db.Column(db.Integer(), nullable=True)
+    passexec_name = db.Column(db.Text(), nullable=True)
     bgcolor = db.Column(db.String(10), nullable=True)
     fgcolor = db.Column(db.String(10), nullable=True)
     service = db.Column(db.Text(), nullable=True)
@@ -350,6 +351,9 @@ class Server(db.Model, UserScopedMixin):
     shared = db.Column(db.Boolean(), nullable=False)
     shared_username = db.Column(db.String(64), nullable=True)
     kerberos_conn = db.Column(db.Boolean(), nullable=False, default=0)
+    auth_method = db.Column(
+        db.String(32), nullable=False, default='password',
+        server_default='password')
     cloud_status = db.Column(db.Integer(), nullable=False, default=0)
     connection_params = db.Column(MutableDict.as_mutable(types.JSON))
     prepare_threshold = db.Column(db.Integer(), nullable=True)
@@ -601,9 +605,13 @@ class SharedServer(db.Model, UserScopedMixin):
     prepare_threshold = db.Column(db.Integer(), nullable=True)
     passexec_cmd = db.Column(db.Text(), nullable=True)
     passexec_expiration = db.Column(db.Integer(), nullable=True)
+    passexec_name = db.Column(db.Text(), nullable=True)
     kerberos_conn = db.Column(
         db.Boolean(), nullable=False, default=False
     )
+    auth_method = db.Column(
+        db.String(32), nullable=False, default='password',
+        server_default='password')
     tags = db.Column(types.JSON)
     post_connection_sql = db.Column(db.String(), nullable=True)
 

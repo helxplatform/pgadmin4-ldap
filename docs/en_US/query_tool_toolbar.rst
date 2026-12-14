@@ -192,6 +192,12 @@ Data Editing Options
    |                      |     panel.                                                                                        |                |
    |                      |                                                                                                   |                |
    |                      |  *  Click *Copy with headers* to copy the highlighted content along with the header.              |                |
+   |                      |                                                                                                   |                |
+   |                      |  *  Click *Copy as Markdown* to copy the highlighted content as a GitHub-flavoured Markdown       |                |
+   |                      |     table. The header row is always included and NULL values are copied as empty cells. Pipes,    |                |
+   |                      |     backslashes and the characters that would otherwise be shown as HTML, links, code, emphasis   |                |
+   |                      |     or strikethrough are escaped with a backslash, so that values appear as they are, and line    |                |
+   |                      |     breaks within a value are replaced with ``<br>``.                                             |                |
    +----------------------+---------------------------------------------------------------------------------------------------+----------------+
    | *Paste*              | Click the *Paste* icon to paste a previously copied row with or without serial/identity values:   | Option/Alt +   |
    |                      |                                                                                                   | Shift + P      |
@@ -210,14 +216,17 @@ Data Editing Options
    | *Save Data Changes*  | Click the *Save Data Changes* icon to save data changes (insert, update, or delete) in the Data   | F6             |
    |                      | Output Panel to the server.                                                                       |                |
    +----------------------+---------------------------------------------------------------------------------------------------+----------------+
-   | *Save results to*    | Click the Save results to file icon to save the result set of the current query as a delimited    | F8             |
-   | *file*               | text file (CSV, if the field separator is set to a comma). This button will only be enabled when  |                |
-   |                      | a query has been executed and there are results in the data grid. You can specify the CSV/TXT     |                |
-   |                      | settings in the Preference Dialogue under SQL Editor -> CSV/TXT output.                           |                |
+   | *Save results to*    | Click the Save results to file icon to save the result set of the current query. By               | F8             |
+   | *file*               | default it is saved as a delimited text file (CSV, if the field separator is set to a             |                |
+   |                      | comma). Use the adjacent drop-down list to instead save the results as JSON or XML.               |                |
+   |                      | This button is only enabled when a query has been executed and there are results in               |                |
+   |                      | the data grid. You can specify the CSV/TXT settings (including the output file encoding           |                |
+   |                      | and byte order mark) in the Preferences dialog under Query Tool -> CSV/TXT Output.                |                |
    +----------------------+---------------------------------------------------------------------------------------------------+----------------+
    | Graph Visualiser     | Use the Graph Visualiser button to generate graphs of the query results.                          |                |
    +----------------------+---------------------------------------------------------------------------------------------------+----------------+
-   | SQL                  | Use the SQL button to check the current query that gave the data.                                 |                |
+   | SQL                  | Use the SQL button to check the current query that gave the data. Click the *Copy SQL* icon in    |                |
+   |                      | the top right corner of the popup to copy the query to the clipboard.                             |                |
    +----------------------+---------------------------------------------------------------------------------------------------+----------------+
 
 

@@ -102,14 +102,6 @@ ALLOWLIST = [
       'templates/types/ppas/sql/default/get_subtypes.sql',
       "'{{ oid }}'"), 1,
      "OID is a server-internal integer from pg_catalog (proargtypes lookup)."),
-    (('pgadmin/browser/server_groups/servers/databases/publications/'
-      'templates/publications/pg/default/sql/get_all_columns.sql',
-      "'{{ tid }}'"), 1,
-     "tid is a numeric table OID from the URL path, used with ::regclass."),
-    (('pgadmin/browser/server_groups/servers/databases/publications/'
-      'templates/publications/ppas/default/sql/get_all_columns.sql',
-      "'{{ tid }}'"), 1,
-     "tid is a numeric table OID from the URL path, used with ::regclass."),
 
     # ------------------------------------------------------------------
     # Fixed enum strings supplied by the dashboard module. The value
@@ -129,6 +121,10 @@ ALLOWLIST = [
     # ('c', 'f', 'p', 'u', 'x', ...) passed by pgAdmin's own handler when
     # rendering one of these templates; never derived from request input.
     # ------------------------------------------------------------------
+    (('pgadmin/browser/server_groups/servers/databases/schemas/tables/'
+      'templates/index_constraint/sql/18_plus/properties.sql',
+      "'{{constraint_type}}'"), 1,
+     "Single-char pg_constraint.contype code, hardcoded by handler."),
     (('pgadmin/browser/server_groups/servers/databases/schemas/tables/'
       'templates/index_constraint/sql/15_plus/properties.sql',
       "'{{constraint_type}}'"), 1,

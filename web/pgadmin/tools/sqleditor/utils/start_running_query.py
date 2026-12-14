@@ -21,6 +21,8 @@ from pgadmin.tools.sqleditor.utils.apply_explain_plan_wrapper import \
 from pgadmin.tools.sqleditor.utils.constant_definition import TX_STATUS_IDLE, \
     TX_STATUS_INERROR
 from pgadmin.tools.sqleditor.utils.is_begin_required import is_begin_required
+from pgadmin.tools.sqleditor.utils.query_tool_preferences import \
+    get_display_bytea_as_hex
 from pgadmin.tools.sqleditor.utils.update_session_grid_transaction import \
     update_session_grid_transaction
 from pgadmin.utils.ajax import make_json_response, internal_server_error
@@ -86,13 +88,22 @@ class StartRunningQuery:
 
                 status, errmsg, _, _, _, response = \
                     query_tool_connection_check(trans_id)
-                # If database does not exist then show error msg
-                if not status:
-                    result = errmsg
                 # This is required for asking user to enter password
                 # when password is not saved for the server
                 if response is not None:
                     return response
+                # If the reconnect failed (e.g. the database no longer
+                # exists, or the user the connection was changed to cannot
+                # log in), show the error rather than running the query on
+                # the dead connection, which would only report it as lost.
+                if not status:
+                    return make_json_response(
+                        data={
+                            'status': False, 'result': errmsg,
+                            'can_edit': False, 'can_filter': False,
+                            'notifies': None,
+                        }
+                    )
             effective_sql_statement = apply_explain_plan_wrapper_if_needed(
                 manager, sql)
 
@@ -151,6 +162,10 @@ class StartRunningQuery:
 
         trans_obj.set_thread_native_id(None)
 
+        # Read the preference here, in the request, rather than in the
+        # query thread.
+        bytea_as_hex = get_display_bytea_as_hex()
+
         @copy_current_request_context
         def asyn_exec_query(conn, sql, trans_obj, is_rollback_req,
                             app):
@@ -163,7 +178,8 @@ class StartRunningQuery:
                         conn.execute_void(sql)
                     else:
                         _, _ = conn.execute_async(
-                            sql, server_cursor=trans_obj.server_cursor)
+                            sql, server_cursor=trans_obj.server_cursor,
+                            bytea_as_hex=bytea_as_hex)
                         # If the transaction aborted for some reason and
                         # Auto RollBack is True then issue a rollback
                         # to cleanup.
@@ -186,8 +202,13 @@ class StartRunningQuery:
 
     @staticmethod
     def is_begin_required_for_sql_query(trans_obj, conn, sql):
-
-        return ((trans_obj.server_cursor and trans_obj.auto_commit) or (
+        # A server cursor needs a transaction to live in, but the toolbar's
+        # COMMIT or ROLLBACK ends one rather than needing one: a BEGIN
+        # ahead of it would only raise a warning when a transaction is
+        # already open, and would leave its command tag, not the COMMIT's
+        # or ROLLBACK's, as the message poll() reports. #8991
+        return ((trans_obj.server_cursor and trans_obj.auto_commit and
+                 sql not in ('COMMIT;', 'ROLLBACK;')) or (
             not trans_obj.auto_commit and
             conn.transaction_status() == TX_STATUS_IDLE and
             is_begin_required(sql)

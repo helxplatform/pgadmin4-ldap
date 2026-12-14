@@ -5,7 +5,7 @@ WITH INH_TABLES AS
     FROM
         pg_catalog.pg_attribute at
     JOIN
-        pg_catalog.pg_inherits ph ON ph.inhparent = at.attrelid AND ph.inhrelid = 33896::oid
+        pg_catalog.pg_inherits ph ON ph.inhparent = at.attrelid AND ph.inhrelid = {{tid}}::oid
     JOIN
         pg_catalog.pg_class parent ON ph.inhparent  = parent.oid
     JOIN
@@ -14,7 +14,7 @@ WITH INH_TABLES AS
     ORDER BY at.attname, ph.inhparent, ph.inhseqno, inheritedfrom
     )
 SELECT DISTINCT ON (att.attnum) att.attname as name, att.atttypid, att.attlen, att.attnum, att.attndims,
-		att.atttypmod, att.attacl, att.attnotnull, att.attoptions, att.attfdwoptions, att.attstattarget,
+		att.atttypmod, att.attacl, att.attnotnull, NULLIF(ARRAY(SELECT o FROM pg_catalog.unnest(att.attoptions) AS o WHERE pg_catalog.left(o, 3) <> 'pg_'), '{}') AS attoptions, att.attfdwoptions, att.attstattarget,
 		att.attstorage, att.attidentity,
 		pg_catalog.pg_get_expr(def.adbin, def.adrelid) AS defval,
 		pg_catalog.format_type(ty.oid,NULL) AS typname,
@@ -45,7 +45,8 @@ SELECT DISTINCT ON (att.attnum) att.attname as name, att.atttypid, att.attlen, a
 	   AND dsd.objid=def.oid AND dsd.deptype='n'
 	 ORDER BY dsd.refobjid
 	 LIMIT 1) AS defseqrelid,
-	seq.*
+	seq.*,
+	pg_catalog.format_type(seq.seqtypid, NULL) AS seqtypname
 FROM pg_catalog.pg_attribute att
   JOIN pg_catalog.pg_type ty ON ty.oid=atttypid
   LEFT OUTER JOIN pg_catalog.pg_attrdef def ON adrelid=att.attrelid AND adnum=att.attnum
@@ -59,11 +60,11 @@ FROM pg_catalog.pg_attribute att
   LEFT OUTER join INH_TABLES as INH ON att.attname = INH.name
 WHERE att.attrelid = {{tid}}::oid
 {% if clid %}
-    AND att.attnum = {{clid}}::int
+    AND att.attnum = {{ clid|int }}::int
 {% endif %}
 {### To show system objects ###}
 {% if not show_sys_objects %}
     AND att.attnum > 0
 {% endif %}
     AND att.attisdropped IS FALSE
-    ORDER BY att.attnum;
+    ORDER BY att.attnum, INH.inhseqno;

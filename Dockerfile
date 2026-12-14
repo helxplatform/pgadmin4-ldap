@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y \
     apt-get install -y nodejs && \
     node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a===22 && (b>23 || (b===23 && c>=4)) ? 0 : 1)' && \
     corepack enable && \
+<<<<<<< HEAD
     corepack prepare yarn@3.6.4 --activate && \
     rm -rf /var/lib/apt/lists/*
 
@@ -41,6 +42,9 @@ RUN rm -rf /pgadmin4/web/*.log /pgadmin4/web/config_*.py /pgadmin4/web/node_modu
 WORKDIR /pgadmin4/web
 RUN yarn set version stable && \
     yarn install && \
+=======
+    yarn install --immutable && \
+>>>>>>> refs/tags/REL-9_20
     yarn run bundle && \
     rm -rf node_modules yarn.lock package.json
 
@@ -51,6 +55,30 @@ RUN yarn set version stable && \
 
 FROM debian:bookworm AS env-builder
 
+<<<<<<< HEAD
+=======
+# Install dependencies
+#
+# libpq is a runtime dependency of psycopg's C extension: psycopg[c] is built
+# from source against postgresql-dev, but that is removed with build-deps
+# below, so libpq.so.5 must be installed separately to survive. Without it,
+# importing psycopg (which the Sphinx docs build does, via config.py) fails
+# with "no pq wrapper available".
+RUN apk add --no-cache \
+        make \
+        libpq && \
+    apk add --no-cache --virtual build-deps \
+        build-base \
+        openssl-dev \
+        libffi-dev \
+        postgresql-dev \
+        krb5-dev \
+        rust \
+        cargo \
+        zlib-dev \
+        libjpeg-turbo-dev \
+        libpng-dev
+>>>>>>> refs/tags/REL-9_20
 COPY requirements.txt /
 RUN apt-get update && apt-get install -y \
     python3 \
@@ -70,6 +98,13 @@ RUN apt-get update && apt-get install -y \
     python3 -m venv /venv && \
     /venv/bin/pip install --upgrade "pip>=26.2.2" -r requirements.txt && \
     rm -rf /var/lib/apt/lists/*
+
+# Remove the files pgAdmin never uses. The script reads the language list from
+# web/config.py, so it is copied in separately to avoid a change to it
+# reinstalling the requirements above.
+COPY pkg/prune_site_packages.py /prune/pkg/
+COPY web/config.py /prune/web/
+RUN /venv/bin/python3 /prune/pkg/prune_site_packages.py /venv
 
 #########################################################################
 # Build the documentation
@@ -102,7 +137,16 @@ RUN rm -rf /pgadmin4/docs/en_US/_build && \
 # Final Container
 #########################################################################
 
+<<<<<<< HEAD
 FROM debian:bookworm
+=======
+FROM postgres:14-alpine AS pg14-builder
+FROM postgres:15-alpine AS pg15-builder
+FROM postgres:16-alpine AS pg16-builder
+FROM postgres:17-alpine AS pg17-builder
+FROM postgres:18-alpine AS pg18-builder
+FROM postgres:19-alpine AS pg19-builder
+>>>>>>> refs/tags/REL-9_20
 
 # Environment variables
 ENV PGADMIN_LISTEN_PORT=8080
@@ -113,9 +157,17 @@ ENV PGADMIN_SETUP_PASSWORD="pgadmin-setup-secret"
 ENV PGADMIN_SETUP_EMAIL="user@domain.com"
 ENV PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED="False"
 
+<<<<<<< HEAD
 ENV PYTHONPATH=/pgadmin4/
 
 ENV OPENSSL_FORCE_FIPS_MODE=0
+=======
+# Copy the PG binaries
+COPY --from=pg14-builder /usr/local/bin/pg_dump /usr/local/pgsql/pgsql-14/
+COPY --from=pg14-builder /usr/local/bin/pg_dumpall /usr/local/pgsql/pgsql-14/
+COPY --from=pg14-builder /usr/local/bin/pg_restore /usr/local/pgsql/pgsql-14/
+COPY --from=pg14-builder /usr/local/bin/psql /usr/local/pgsql/pgsql-14/
+>>>>>>> refs/tags/REL-9_20
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -132,9 +184,63 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 
 
+<<<<<<< HEAD
 # Copy in the startup scripts
 COPY pkg/docker/run_pgadmin.py /pgadmin4/
 COPY pkg/docker/gunicorn_config.py /pgadmin4/
+=======
+COPY --from=pg18-builder /usr/local/bin/pg_dump /usr/local/pgsql/pgsql-18/
+COPY --from=pg18-builder /usr/local/bin/pg_dumpall /usr/local/pgsql/pgsql-18/
+COPY --from=pg18-builder /usr/local/bin/pg_restore /usr/local/pgsql/pgsql-18/
+COPY --from=pg18-builder /usr/local/bin/psql /usr/local/pgsql/pgsql-18/
+
+COPY --from=pg19-builder /usr/local/bin/pg_dump /usr/local/pgsql/pgsql-19/
+COPY --from=pg19-builder /usr/local/bin/pg_dumpall /usr/local/pgsql/pgsql-19/
+COPY --from=pg19-builder /usr/local/bin/pg_restore /usr/local/pgsql/pgsql-19/
+COPY --from=pg19-builder /usr/local/bin/psql /usr/local/pgsql/pgsql-19/
+
+#########################################################################
+# Assemble everything into the final container.
+#########################################################################
+
+FROM python:3-alpine
+
+# Install runtime dependencies
+RUN apk update && apk upgrade && \
+    apk add \
+        bash \
+        postfix \
+        krb5-libs \
+        libcurl \
+        libjpeg-turbo \
+        shadow \
+        sudo \
+        tzdata \
+        libedit \
+        libldap \
+        libcap \
+        su-exec && \
+    rm -rf /var/cache/apk/*
+
+# Copy in the Python packages
+COPY --from=env-builder /venv /venv
+
+# Copy in the tools
+COPY --from=tool-builder /usr/local/pgsql /usr/local/
+COPY --from=pg19-builder /usr/local/lib/libpq.so.5.19 /usr/local/lib/libpq-oauth.so /usr/lib/liblz4.so.1.10.0 /usr/lib/
+
+RUN ln -s libpq.so.5.19 /usr/lib/libpq.so.5 && \
+    ln -s libpq.so.5.19 /usr/lib/libpq.so && \
+    ln -s liblz4.so.1.10.0 /usr/lib/liblz4.so.1
+
+WORKDIR /pgadmin4
+ENV PYTHONPATH=/pgadmin4
+
+# Copy in the code and docs
+COPY --from=app-builder /pgadmin4/web /pgadmin4
+COPY --from=docs-builder /pgadmin4/docs/en_US/_build/html/ /pgadmin4/docs
+COPY pkg/docker/run_pgadmin.py pkg/docker/gunicorn_config.py /pgadmin4/
+>>>>>>> refs/tags/REL-9_20
 COPY pkg/docker/entrypoint.sh /entrypoint.sh
 
 # Config and startup files

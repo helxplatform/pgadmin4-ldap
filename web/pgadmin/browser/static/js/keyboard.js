@@ -88,7 +88,9 @@ _.extend(pgBrowser.keyboardNavigation, {
       }
     });
   },
-  //Sends the pressed keyboard shortcut from iframe to parent
+  // Sends the pressed keyboard shortcut from iframe to parent. Returns
+  // whether it was sent, which with checkShortcuts set means it is one of
+  // pgAdmin's own shortcuts.
   triggerIframeEventsBroadcast: function(event,checkShortcuts=false){
     const shortcut = {
       alt:event?.altKey,
@@ -100,9 +102,10 @@ _.extend(pgBrowser.keyboardNavigation, {
     };
     const currShortcutString = commonUtils.parseShortcutValue(shortcut);
     if (checkShortcuts && !this.shortcutsString.split(',').includes(currShortcutString)){
-      return;
+      return false;
     }
     this.iframeEventsChannel.postMessage(currShortcutString);
+    return true;
   },
   //listens to keyboard events and triggers the 'triggerIframeEventsBroadcast' for shortcuts
   setupIframeEventsBroadcast:function() {
@@ -153,49 +156,100 @@ _.extend(pgBrowser.keyboardNavigation, {
   bindRightPanel: function(event, combo) {
     const self = this;
     const shortcutObj = this.keyboardShortcut;
-    const activeElement = document.activeElement;
+    const rootDock = document.getElementById('root');
+    if (!rootDock) return;
 
-    if (activeElement.closest('.dock-tab-btn')) {
-      const currDockTab = activeElement.closest('.dock-tab-btn');
-      const dockLayout = currDockTab.closest('.dock-layout');
-      const dockLayoutTabs = dockLayout ? Array.from(dockLayout.querySelectorAll('.dock-tab-btn')) : null;
+    // Find the active workspace tab independently of where the keyboard focus
+    // currently sits. Previously this relied on document.activeElement, which
+    // breaks when focus is inside a tool's own (nested) dock layout - the SQL
+    // editor, an ERD/Schema Diff canvas - or inside the PSQL iframe, because
+    // the resolved tab id then belonged to the tool's inner tab rather than a
+    // main workspace tab (issue #7232).
+    //
+    // rc-dock renders the object explorer and the workspace as separate
+    // tab-sets, and each marks its own active tab with `dock-tab-active`, so
+    // prefer the active tab that is not the object explorer.
+    //
+    // Only the outermost dock layout is considered. The SQL editor, ERD and
+    // Schema Diff each render a DockLayout of their own inside a workspace
+    // tab, and their active tabs (Data Output, Messages, Notifications and
+    // so on) carry the same `dock-tab-active` class, so a search across the
+    // whole tree can land on one of those and cycle a tool's inner tabs
+    // instead of the workspace tabs it was asked to move between.
+    //
+    // In the workspace layout each workspace (Default, Query Tool, PSQL,
+    // Schema Diff) has a top-level dock layout of its own, with all but the
+    // current one hidden, so use the layout of the workspace being shown.
+    // The first dock layout in the DOM is always the Default workspace's,
+    // which would cycle the tabs of a hidden workspace instead.
+    const topDockLayout =
+      self._currentWorkspaceDocker()?.layoutObj?.getRootElement?.() ??
+      rootDock.querySelector('.dock-layout');
+    if (!topDockLayout) return;
 
-      if (dockLayoutTabs && dockLayoutTabs.length > 1) {
-        const activeTabIndex = dockLayoutTabs.indexOf(currDockTab);
-        self._focusTab(dockLayoutTabs, activeTabIndex, shortcutObj, combo);
-      }
+    const activeTabBtns = Array.from(
+      topDockLayout.querySelectorAll('.dock-tab.dock-tab-active .dock-tab-btn')
+    ).filter(tab => tab.closest('.dock-layout') === topDockLayout);
+    // When the workspace is split into several tab-sets, use the one holding
+    // the keyboard focus rather than whichever comes first.
+    const focusedPanel = self._focusedPanel(topDockLayout);
+    const notExplorer = tab => !tab.id.includes('id-object-explorer');
+    const activeTabBtn =
+      activeTabBtns.find(tab => notExplorer(tab) &&
+        tab.closest('.dock-panel') === focusedPanel) ||
+      activeTabBtns.find(notExplorer) ||
+      activeTabBtns[0];
+    if (!activeTabBtn) return;
+
+    // Restrict navigation to the tabs of the same tab-set (dock panel) as the
+    // active tab, so cycling stays within the workspace tabs and does not
+    // include the object explorer or a tool's nested tabs.
+    const panel = activeTabBtn.closest('.dock-panel');
+    const dockLayoutTabs = panel ? Array.from(
+      panel.querySelectorAll('.dock-tab-btn'))
+      .filter(tab => tab.closest('.dock-panel') === panel &&
+        tab.closest('.dock-layout') === topDockLayout) : [];
+
+    // Cycling needs a second tab to move to, but the last tab can be closed.
+    const minTabs = combo.key === shortcutObj.close_tab_panel ? 1 : 2;
+    if (dockLayoutTabs.length >= minTabs) {
+      const activeTabIndex = dockLayoutTabs.indexOf(activeTabBtn);
+      self._focusTab(dockLayoutTabs, activeTabIndex, shortcutObj, combo);
     }
-    else if (activeElement.nodeName === 'IFRAME' || activeElement.closest('.dock-tabpane.dock-tabpane-active')) {
-      let activeTabId = '';
-      activeTabId = (activeElement.nodeName === 'IFRAME') ? activeElement.id : activeElement.closest('.dock-tabpane.dock-tabpane-active').id;
-      const dockLayout = document.getElementById('root');
-      const dockLayoutTabs = dockLayout ? Array.from(dockLayout.querySelectorAll('.dock-tab-btn')) : null;
-
-      if (dockLayoutTabs && dockLayoutTabs.length > 1 && activeTabId) {
-        const activeTabIndex = dockLayoutTabs.findIndex(tab => tab.id.slice(14) === activeTabId);
-        self._focusTab(dockLayoutTabs, activeTabIndex, shortcutObj, combo);
-      }
+  },
+  // The tab-set (dock panel) of topDockLayout that holds the keyboard focus,
+  // or null when the focus is elsewhere.
+  _focusedPanel: function(topDockLayout) {
+    let elem = document.activeElement;
+    // Tool iframes are rendered in #layout-portal, outside the dock layout,
+    // and laid over a placeholder in their panel that names them in
+    // data-target, so find the panel through that placeholder.
+    if (elem?.tagName === 'IFRAME' && elem.id) {
+      elem = Array.from(topDockLayout.querySelectorAll('[data-target]'))
+        .find(el => el.dataset.target === elem.id) ?? elem;
     }
-    else if (activeElement === document.body || document.querySelector('div[data-test="app-menu-bar"]')) {
-      const activeTabs = document.getElementsByClassName('dock-tabpane dock-tabpane-active');
-
-      if (activeTabs.length > 1) {
-        const activeTabId = activeTabs[1].id;
-        const dockLayout = document.getElementById('root');
-        const dockLayoutTabs = dockLayout ? Array.from(dockLayout.querySelectorAll('.dock-tab-btn')) : null;
-
-        if (dockLayoutTabs && dockLayoutTabs.length > 1 && activeTabId) {
-          const activeTabIndex = dockLayoutTabs.findIndex(tab => tab.id.slice(14) === activeTabId);
-          self._focusTab(dockLayoutTabs, activeTabIndex, shortcutObj, combo);
-        }
-      }
+    // Step out of any tool's own nested dock layout to the workspace panel.
+    let panel = elem?.closest?.('.dock-panel');
+    while (panel && panel.closest('.dock-layout') !== topDockLayout) {
+      panel = panel.parentElement?.closest('.dock-panel');
     }
+    return panel ?? null;
+  },
+  // The layout docker of the workspace being shown. In the classic layout
+  // currentWorkspace stays at the default, and every workspace docker points
+  // at the default one anyway.
+  _currentWorkspaceDocker: function() {
+    const docker = pgAdmin.Browser.docker;
+    return docker?.[docker?.currentWorkspace] ?? docker?.default_workspace;
   },
   _focusTab: function(dockLayoutTabs, activeTabIdx, shortcut_obj, combo){
     if(combo.key === shortcut_obj.close_tab_panel) {
-      const panelId = dockLayoutTabs[activeTabIdx].id?.slice(14);
+      // rc-tabs gives each tab button the id `rc-tabs-<n>-tab-<panel id>`,
+      // where <n> is a counter that soon runs past one digit.
+      const panelId = dockLayoutTabs[activeTabIdx].id
+        ?.replace(/^rc-tabs-[^-]+-tab-/, '');
       if (panelId) {
-        pgAdmin.Browser.docker.default_workspace.close(panelId);
+        this._currentWorkspaceDocker()?.close(panelId);
       }
     } else {
       if (combo.key === shortcut_obj.tabbed_panel_backward) activeTabIdx = (activeTabIdx + dockLayoutTabs.length - 1) % dockLayoutTabs.length;
@@ -212,7 +266,16 @@ _.extend(pgBrowser.keyboardNavigation, {
     // to give React a chance to paint the panel before we move into it.
     pgAdmin.Browser.Events.trigger(SHOW_OBJECT_EXPLORER_EVENT);
     setTimeout(()=>{
-      document.querySelector('[id="id-object-explorer"]')?.focus();
+      const panel = document.querySelector('[id="id-object-explorer"]');
+      // Focus the tree rather than the panel around it. The panel is a plain
+      // div with no tabindex, so focusing it has never done anything; the
+      // tree carries tabindex="-1" and can actually take focus, which is
+      // what makes the arrow keys work once the shortcut has been pressed.
+      // There is deliberately no fallback to the panel: it cannot take focus,
+      // and giving it a tabindex purely to catch this case would land the
+      // keyboard on a container that handles no keys, which is worse for
+      // anyone navigating by keyboard than leaving focus where it was.
+      panel?.querySelector('.file-tree')?.focus();
       tree.t.select(tree.i);
     }, 0);
   },

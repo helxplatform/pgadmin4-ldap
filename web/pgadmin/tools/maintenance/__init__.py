@@ -17,7 +17,9 @@ from flask_babel import gettext as _
 from flask_security import permissions_required
 from pgadmin.user_login_check import pga_login_required
 from pgadmin.misc.bgprocess.processes import BatchProcess, IProcessDesc
-from pgadmin.utils import PgAdminModule, html, does_utility_exist, get_server
+from pgadmin.utils import PgAdminModule, html, does_utility_exist, \
+    get_server, utility_conninfo, \
+    utility_connection_params
 from pgadmin.utils.ajax import bad_request, make_json_response
 from pgadmin.utils.driver import get_driver
 
@@ -65,7 +67,7 @@ class Message(IProcessDesc):
         driver = get_driver(PG_DEFAULT_DRIVER)
         manager = driver.connection_manager(self.sid)
 
-        host = manager.local_bind_host if manager.use_ssh_tunnel else s.host
+        host = s.host
         port = manager.local_bind_port if manager.use_ssh_tunnel else s.port
 
         return "{0} ({1}:{2})".format(s.name, host, port)
@@ -218,9 +220,9 @@ def create_maintenance_job(sid, did):
         return bad_request(errormsg=validation_error)
 
     # A target database is mandatory. Reject an empty/missing value up front:
-    # otherwise PGDATABASE is left unset and libpq falls back down its chain to
-    # a database named after the login role, silently running maintenance on
-    # the wrong database instead of failing safely.
+    # otherwise the empty name would make libpq fall back to a database named
+    # after the login role, silently running maintenance on the wrong database
+    # instead of failing safely.
     if not data.get('database'):
         return bad_request(
             errormsg=_("Database parameter is required."))
@@ -263,29 +265,26 @@ def create_maintenance_job(sid, did):
         index_name=index_name
     )
 
-    # The target database is passed via the PGDATABASE environment variable
-    # below, not as a --dbname argument -- a user-controlled value containing
-    # "=" is expanded by libpq into a connection string (connection and
-    # credential redirection).
+    # Never pass the user-supplied database name directly: see
+    # database_conninfo() for why it is wrapped in a connection string.
     args = [
-        '--host',
-        manager.local_bind_host if manager.use_ssh_tunnel else server.host,
+        '--host', server.host,
         '--port',
         str(manager.local_bind_port) if manager.use_ssh_tunnel
         else str(server.port),
-        '--username', server.username,
+        # Connect as the user's own role, not the owner's.
+        '--username', manager.user,
+        '--dbname', utility_conninfo(
+            data['database'], utility_connection_params(manager, server)),
         '--command', query
     ]
 
     try:
-        env = {}
-        if data.get('database'):
-            env['PGDATABASE'] = data['database']
         p = BatchProcess(
             desc=Message(server.id, data, query),
             cmd=utility, args=args, manager_obj=manager
         )
-        p.set_env_variables(server, env=env)
+        p.set_env_variables(server)
         p.start()
         jid = p.id
     except Exception as e:

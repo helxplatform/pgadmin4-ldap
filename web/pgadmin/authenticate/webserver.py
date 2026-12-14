@@ -12,7 +12,6 @@
 import hmac
 import ipaddress
 import secrets
-import string
 import config
 from flask import request, current_app, session, Response, render_template, \
     url_for
@@ -249,8 +248,10 @@ class WebserverAuthentication(BaseAuthentication):
             return False, gettext(
                 "Webserver authenticate failed.")
 
-        session['pass_enc_key'] = ''.join(
-            (secrets.choice(string.ascii_lowercase) for _ in range(10)))
+        # A random key to encrypt this session's saved database passwords.
+        # token_urlsafe(32) gives ~256 bits from the full URL-safe
+        # alphabet, rather than 10 lowercase letters (#10140).
+        session['pass_enc_key'] = secrets.token_urlsafe(32)
 
         useremail = _get_trusted_value('mail')
         if not useremail:
@@ -260,7 +261,8 @@ class WebserverAuthentication(BaseAuthentication):
     def login(self, form):
         username = self.get_user()
         if username:
-            user = User.query.filter_by(username=username).first()
+            user = User.query.filter_by(username=username,
+                                        auth_source=WEBSERVER).first()
             if user is None:
                 current_app.logger.warning(
                     "Webserver auth: no User row matches the asserted "
@@ -288,7 +290,8 @@ class WebserverAuthentication(BaseAuthentication):
     def __auto_create_user(self, username, useremail):
         """Add the webserver user to the internal SQLite database."""
         if config.WEBSERVER_AUTO_CREATE_USER:
-            user = User.query.filter_by(username=username).first()
+            user = User.query.filter_by(username=username,
+                                        auth_source=WEBSERVER).first()
             if not user:
                 create_msg = ("Creating user {0} with email {1} "
                               "from auth source Webserver.")

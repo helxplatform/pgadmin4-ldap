@@ -205,7 +205,7 @@ export function showChangeServerPassword() {
                 // Notify user to update pgpass file
                 if(isPgPassFileUsed) {
                   pgAdmin.Browser.notifier.alert(
-                    gettext('Change Password'),
+                    gettext('Change Server Password'),
                     gettext('Please make sure to disconnect the server'
                     + ' and update the new password in the pgpass file'
                       + ' before performing any other operation')
@@ -228,7 +228,7 @@ export function showChangeServerPassword() {
 }
 
 export function showChangeUserPassword(url) {
-  const title = gettext('Change pgAdmin User Password');
+  const title = gettext('Change pgAdmin Password');
   pgAdmin.Browser.notifier.showModal(title, (onClose) => {
     return <ChangePasswordContent
       getInitData={()=>{
@@ -263,7 +263,13 @@ export function showChangeUserPassword(url) {
           }).then((res)=>{
             resolve(res.data.info);
             onClose();
-            pgAdmin.Browser.notifier.success(res.data.info);
+            if (res.data.data?.passwords_cleared) {
+              // Not a plain success: some saved server passwords were lost,
+              // so keep the message until the user closes it.
+              pgAdmin.Browser.notifier.info(res.data.info, null);
+            } else {
+              pgAdmin.Browser.notifier.success(res.data.info);
+            }
           }).catch((err)=>{
             reject(err instanceof Error ? err : Error(gettext('Something went wrong')));
           });
@@ -271,6 +277,7 @@ export function showChangeUserPassword(url) {
       }}
       hasCsrfToken={true}
       showUser={false}
+      warnSessionLogout={true}
     />;
   },
   { isFullScreen: false, isResizeable: true, showFullScreen: false, isFullWidth: true,

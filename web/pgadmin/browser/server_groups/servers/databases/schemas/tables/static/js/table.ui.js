@@ -525,6 +525,10 @@ export default class TableSchema extends BaseUISchema {
     return this.inCatalog();
   }
 
+  isUnloggedUnsupported(state) {
+    return Boolean(state.is_partitioned) && this.getServerVersion() >= 180000;
+  }
+
   changeColumnOptions(columns) {
     let colOptions = (columns||[]).map(
       (c) => ({label: c.name, value: c.name, image:'icon-column'})
@@ -695,8 +699,15 @@ export default class TableSchema extends BaseUISchema {
           }
           if(removeOid) {
             resolve((tmpstate)=>{
-              let finalCols = tmpstate.columns;
-              _.remove(tmpstate.columns, (col)=>col.inheritedid==removeOid);
+              // Columns added with the parent in this dialog are removed.
+              // The ones the table already has are kept as ordinary
+              // columns, as NO INHERIT keeps them on the table.
+              let finalCols = _.reject(tmpstate.columns, (col)=>(
+                col.inheritedid==removeOid && _.isUndefined(col.attnum)
+              )).map((col)=>(col.inheritedid==removeOid ? {
+                ...col, inheritedfrom: null, inheritedfromtable: null,
+                inheritedid: null,
+              } : col));
               obj.changeColumnOptions(finalCols);
               return {
                 adding_inherit_cols: false,
@@ -890,17 +901,17 @@ export default class TableSchema extends BaseUISchema {
     },
     {
       id: 'fillfactor', label: gettext('Fill factor'), type: 'int',
-      mode: ['create', 'edit'], min: 10, max: 100,
+      mode: ['properties', 'create', 'edit'], min: 10, max: 100,
       group: 'advanced',
       disabled: obj.isPartitioned,
     },{
       id: 'toast_tuple_target', label: gettext('Toast tuple target'), type: 'int',
-      mode: ['create', 'edit'], min: 128, min_version: 110000,
+      mode: ['properties', 'create', 'edit'], min: 128, min_version: 110000,
       group: 'advanced',
       disabled: obj.isPartitioned,
     },{
       id: 'parallel_workers', label: gettext('Parallel workers'), type: 'int',
-      mode: ['create', 'edit'], group: 'advanced', min_version: 90600,
+      mode: ['properties', 'create', 'edit'], group: 'advanced', min_version: 90600,
       disabled: obj.isPartitioned,
     },
     {
@@ -917,6 +928,15 @@ export default class TableSchema extends BaseUISchema {
       id: 'relpersistence', label: gettext('Unlogged?'), cell: 'switch',
       type: 'switch', mode: ['properties', 'create', 'edit'],
       readonly: obj.inSchemaWithModelCheck,
+      deps: ['is_partitioned'],
+      // PostgreSQL 18 and later do not allow a partitioned table to be
+      // unlogged (its partitions still can be).
+      disabled: (state) => obj.isUnloggedUnsupported(state),
+      depChange: (state) => {
+        if (obj.isUnloggedUnsupported(state) && state.relpersistence) {
+          return {relpersistence: false};
+        }
+      },
       group: 'advanced',
     },{
       id: 'conname', label: gettext('Primary key'), cell: 'text',
