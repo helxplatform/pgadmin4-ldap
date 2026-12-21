@@ -101,7 +101,11 @@ COPY root /
 # Make the paths the entrypoint writes to usable by an arbitrary UID in group 0,
 # as the OpenShift restricted SCC assigns. config_distro.py is created+writable
 # the same way the upstream fork did, so the stock /entrypoint.sh can write it.
-RUN mkdir -p /run/pgadmin /var/lib/pgadmin && \
+# /home/$USER must exist at BUILD time: HeLx deployments can mount the root
+# filesystem read-only (OpenShift restricted SCC + readOnlyRootFilesystem),
+# so start.sh cannot create the home directory at runtime. Create it here and
+# make it group-0 writable so the arbitrary UID can use it if the FS is writable.
+RUN mkdir -p /run/pgadmin /var/lib/pgadmin /home/helx && \
     chgrp -R 0 /home /pgadmin4 /venv && \
     chmod -R g=u /home /pgadmin4 /venv && \
     chown root:root /run/pgadmin /var/lib/pgadmin && \
