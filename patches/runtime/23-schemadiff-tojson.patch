@@ -1,0 +1,26 @@
+diff --git a/web/pgadmin/tools/schema_diff/__init__.py b/web/pgadmin/tools/schema_diff/__init__.py
+index d45dc6d6f..86a9f60cc 100644
+--- a/web/pgadmin/tools/schema_diff/__init__.py
++++ b/web/pgadmin/tools/schema_diff/__init__.py
+@@ -156,7 +156,7 @@ def panel(trans_id, editor_title):
+         _=gettext,
+         trans_id=trans_id,
+         editor_title=editor_title,
+-        params=json.dumps(params)
++        params=params
+     )
+ 
+ 
+diff --git a/web/pgadmin/tools/schema_diff/templates/schema_diff/index.html b/web/pgadmin/tools/schema_diff/templates/schema_diff/index.html
+index 69c523126..66cce3d1b 100644
+--- a/web/pgadmin/tools/schema_diff/templates/schema_diff/index.html
++++ b/web/pgadmin/tools/schema_diff/templates/schema_diff/index.html
+@@ -5,7 +5,7 @@ try {
+     ['sources/generated/browser_nodes', 'sources/generated/schema_diff'],
+     function() {
+         var pgSchemaDiff = window.pgAdmin.Tools.SchemaDiff;
+-        pgSchemaDiff.load(document.getElementById('schema-diff-main-container'),{{trans_id}},{{ params|safe }});
++        pgSchemaDiff.load(document.getElementById('schema-diff-main-container'),{{trans_id}},{{ params|tojson }});
+     },
+     function() {
+       console.log(arguments);

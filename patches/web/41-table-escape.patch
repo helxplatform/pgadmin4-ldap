@@ -1,0 +1,13 @@
+diff --git a/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/static/js/table.ui.js b/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/static/js/table.ui.js
+index 6efb0064c..968c7b81f 100644
+--- a/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/static/js/table.ui.js
++++ b/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/static/js/table.ui.js
+@@ -1013,7 +1013,7 @@ export default class TableSchema extends BaseUISchema {
+       group: 'partition', mode: ['edit'],
+       type: (state)=>({
+         type: 'note',
+-        text: state.partition_scheme || '',
++        text: _.escape(state.partition_scheme || ''),
+       }),
+       min_version: 100000,
+     },

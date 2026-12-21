@@ -1,154 +1,76 @@
-########################################################################
+# HeLx pgAdmin thin-wrapper build tooling.
 #
-# pgAdmin 4 - PostgreSQL Tools
+#   make build   # build the HeLx image from the pinned upstream (config.env)
+#   make run     # run it locally under an arbitrary UID, as HeLx does
+#   make smoke   # start the built image and assert it actually serves
+#   make push    # tag + push to the registry (CI uses this)
 #
-# Copyright (C) 2013 - 2026, The pgAdmin Development Team
-# This software is released under the PostgreSQL Licence
-#
-#########################################################################
+# CI and a developer's machine run the same commands, so a green `make smoke`
+# locally means the same check CI runs.
 
-SHELL = /bin/sh
+include config.env
+export
 
-APP_NAME := $(shell grep ^APP_NAME web/branding.py | awk -F"=" '{print $$NF}' | tr -d '[:space:]' | tr -d "'" | awk '{print tolower($$0)}')
-APP_RELEASE := $(shell grep ^APP_RELEASE web/version.py | awk -F"=" '{print $$NF}' | tr -d '[:space:]')
-APP_REVISION := $(shell grep ^APP_REVISION web/version.py | awk -F"=" '{print $$NF}' | tr -d '[:space:]')
+IMAGE      ?= $(APP_NAME)
+REMOTE     ?= $(IMAGE_REPO)/$(APP_NAME)
 
-#########################################################################
-# High-level targets
-#########################################################################
+.PHONY: build run smoke push print
 
-# Include only platform-independent builds in all
-all: docs pip src
+build:
+	docker build \
+	  --build-arg BASE_IMAGE=$(BASE_IMAGE) \
+	  --build-arg BASE_IMAGE_TAG=$(BASE_IMAGE_TAG) \
+	  --build-arg UPSTREAM_TAG=$(UPSTREAM_TAG) \
+	  --build-arg NODE_IMAGE=$(NODE_IMAGE) \
+	  --platform $(PLATFORM) \
+	  -t $(IMAGE) .
 
-# Add BUILD_OPTS variable to pass arguments
-appbundle:
-	./pkg/mac/build.sh $(BUILD_OPTS)
+run:
+	docker run --rm -it -u $(UID):$(GID) -p $(HOST_PORT):$(CONTAINER_PORT) \
+	  -e NB_PREFIX=/ $(IMAGE)
 
-install-node:
-	cd web && yarn install
+# A build that produces an image which cannot serve itself is not a success.
+smoke:
+	@set -eu; \
+	cid=$$(docker run -d --rm -u $(UID):$(GID) -p $(HOST_PORT):$(CONTAINER_PORT) \
+	        -e NB_PREFIX=/ $(IMAGE)); \
+	trap "docker rm -f $$cid >/dev/null 2>&1 || true" EXIT; \
+	echo "--- waiting for pgAdmin to answer ---"; \
+	ok=0; code=000; \
+	for i in $$(seq 1 120); do \
+	  code=$$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$(HOST_PORT)/misc/ping" || true); \
+	  if [ -n "$$code" ] && [ "$$code" != "000" ]; then ok=1; break; fi; \
+	  sleep 2; \
+	done; \
+	docker logs $$cid 2>&1 | tail -20; \
+	[ $$ok -eq 1 ] || { echo "FAIL: pgAdmin did not come up (last code $$code)"; exit 1; }; \
+	echo "--- pgAdmin responding on /misc/ping (HTTP $$code) ---"; \
+	echo "--- PG client tools 13-18 present (from the base image) ---"; \
+	for v in 13 14 15 16 17 18; do \
+	  docker exec $$cid /usr/local/pgsql-$$v/psql --version >/dev/null \
+	    || { echo "FAIL: psql $$v missing"; exit 1; }; \
+	done; \
+	echo "--- socket.io CORS is NOT wildcard (HeLx hardening in effect) ---"; \
+	docker exec $$cid /venv/bin/python3 -c \
+	  "import sys; sys.path.insert(0,'/pgadmin4'); import config; \
+	   v=getattr(config,'SOCKETIO_CORS_ALLOWED_ORIGINS','MISSING'); \
+	   print('SOCKETIO_CORS_ALLOWED_ORIGINS =', repr(v)); \
+	   sys.exit(0 if v is None else 1)"; \
+	echo "--- sqleditor template uses |tojson, not |safe (XSS fix in image) ---"; \
+	docker exec $$cid grep -q 'params|tojson' \
+	  /pgadmin4/pgadmin/tools/sqleditor/templates/sqleditor/index.html; \
+	echo "--- free-text passexec disabled in all modes (HeLx hardening) ---"; \
+	docker exec $$cid grep -q 'Password exec command is disabled' \
+	  /pgadmin4/pgadmin/utils/passexec.py; \
+	echo "(the two JS XSS patches are gated by git apply in the web-builder stage)"; \
+	echo "SMOKE OK"
 
-install-python:
-	./tools/setup-python-env.sh
+push:
+	@for tag in $(VERSION) $(VERSION)-$$(git rev-parse --short HEAD); do \
+	  echo "pushing $(REMOTE):$$tag"; \
+	  docker tag $(IMAGE) $(REMOTE):$$tag; \
+	  docker push $(REMOTE):$$tag; \
+	done
 
-install-python-testing:
-	./tools/setup-python-env.sh --test
-
-bundle:
-	cd web && yarn run bundle
-
-bundle-dev:
-	cd web && yarn run bundle:dev
-
-linter:
-	cd web && yarn run linter
-
-check: install-node bundle linter check-pep8
-	cd web && yarn run test:js-once && python regression/runtests.py
-
-check-audit:
-	cd web && yarn run audit
-
-check-auditjs:
-# Commented the below line to avoid vulnerability in decompress package and
-# audit only dependencies folder. Refer https://www.npmjs.com/advisories/1217.
-# Pull request is already been send https://github.com/kevva/decompress/pull/73,
-# once fixed we will uncomment it.
-#	cd web && yarn run auditjs
-	cd web && yarn run auditjs --groups dependencies
-
-check-auditjs-html:
-	cd web && yarn run auditjs-html
-
-check-auditpy:
-	cd web && yarn run auditpy
-
-check-pep8:
-	pycodestyle --config=.pycodestyle docs/
-	pycodestyle --config=.pycodestyle pkg/
-	pycodestyle --config=.pycodestyle web/
-	pycodestyle --config=.pycodestyle tools/
-
-check-python:
-	cd web && python regression/runtests.py --exclude feature_tests
-
-check-resql:
-	cd web && python regression/runtests.py --pkg resql --exclude feature_tests
-
-check-feature: install-node bundle
-	cd web && python regression/runtests.py --pkg feature_tests
-
-check-js: install-node linter
-	cd web && yarn run test:js-once
-
-check-js-coverage:
-    cd web && yarn run test:js-coverage
-
-# Include all clean sub-targets in clean
-clean: clean-appbundle clean-debian clean-dist clean-docs clean-node clean-pip clean-redhat clean-src
-	rm -rf web/pgadmin/static/js/generated/*
-	rm -rf web/pgadmin/static/js/generated/.cache
-	rm -rf web/pgadmin/static/css/generated/*
-	rm -rf web/pgadmin/static/css/generated/.cache
-
-clean-appbundle:
-	rm -rf mac-build/
-
-clean-debian:
-	rm -rf debian-build/
-
-clean-dist:
-	rm -rf dist/
-
-clean-docs:
-	LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 $(MAKE) -C docs/en_US -f Makefile.sphinx clean
-
-clean-node:
-	rm -rf web/node-modules/
-
-clean-pip:
-	rm -rf pip-build/
-
-clean-redhat:
-	rm -rf redhat-build/
-
-clean-src:
-	rm -rf src-build/
-
-debian:
-	./pkg/debian/build.sh
-
-docker:
-	echo $(APP_NAME)
-	git checkout HEAD
-	docker build --pull -t ${APP_NAME} -t $(APP_NAME):latest -t $(APP_NAME):$(APP_RELEASE) -t $(APP_NAME):$(APP_RELEASE).$(APP_REVISION) .
-
-docs:
-	LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 $(MAKE) -C docs/en_US -f Makefile.sphinx html
-
-docs-pdf:
-	LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 $(MAKE) -C docs/en_US -f Makefile.sphinx latexpdf
-
-docs-epub:
-	LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 $(MAKE) -C docs/en_US -f Makefile.sphinx epub
-
-messages: msg-extract msg-update msg-compile
-
-msg-compile:
-	cd web && pybabel compile --statistics -d pgadmin/translations
-
-msg-extract:
-	cd web && pybabel extract -F babel.cfg -o pgadmin/messages.pot pgadmin
-
-msg-update:
-	cd web && pybabel update --no-fuzzy-matching -i pgadmin/messages.pot -d pgadmin/translations
-
-.PHONY: docs
-
-pip: docs
-	./pkg/pip/build.sh
-
-redhat:
-	./pkg/redhat/build.sh
-
-src:
-	./pkg/src/build.sh
+print:
+	@echo "IMAGE=$(IMAGE) BASE=$(BASE_IMAGE):$(BASE_IMAGE_TAG) UPSTREAM=$(UPSTREAM_TAG) VERSION=$(VERSION)"

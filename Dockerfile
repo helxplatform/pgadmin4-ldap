@@ -1,190 +1,106 @@
-########################################################################
+# syntax=docker/dockerfile:1
 #
-# pgAdmin 4 - PostgreSQL Tools
+# HeLx image for pgAdmin 4 -- a THIN wrapper over the official dpage/pgadmin4
+# image. The upstream application is NOT vendored in this repo. We track a
+# single pinned release (config.env) and layer onto it:
 #
-# Converted from Alpine to Ubuntu
+#   1. three security patches that live in compiled JS (patches/web/*), which
+#      require a webpack rebuild from the pinned source (stage "web-builder");
+#   2. runtime security patches in Python + Jinja templates (patches/runtime/*),
+#      applied directly onto the official image's /pgadmin4;
+#   3. the HeLx startup overlay (root/) and system config (config_system.py).
 #
-#########################################################################
+# The official image already provides everything else we used to fork for:
+# /entrypoint.sh (pgAdmin's own entrypoint, which root/start-pgadmin.sh calls),
+# /venv, /pgadmin4, and PG client tools 13-18 under /usr/local/pgsql-*.
+#
+# To follow upstream, bump BASE_IMAGE_TAG and UPSTREAM_TAG in config.env in
+# lockstep (dpage/pgadmin4:X.Y <-> REL-X_Y). See HELX.md and patches/README.md.
+# If the three JS patches are accepted upstream, delete stage "web-builder" and
+# its COPY below and this becomes a pure-overlay image with no build step.
 
-#########################################################################
-# Create a Node container which will be used to build the JS components
-# and clean up the web/ source code
-#########################################################################
+ARG BASE_IMAGE=docker.io/dpage/pgadmin4
+ARG BASE_IMAGE_TAG=9.19
+ARG UPSTREAM_TAG=REL-9_19
+ARG NODE_IMAGE=docker.io/library/node:22-bookworm
 
-FROM debian:bookworm AS app-builder
-
-RUN apt-get update && apt-get install -y \
-    autoconf \
-    automake \
-    bash \
-    curl \
-    g++ \
-    git \
-    libjpeg-dev \
-    libpng-dev \
-    libtool \
-    make \
-    nasm \
-    zlib1g-dev && \
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
-    apt-get install -y nodejs && \
-    node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a===22 && (b>23 || (b===23 && c>=4)) ? 0 : 1)' && \
-    corepack enable && \
-    corepack prepare yarn@3.6.4 --activate && \
-    rm -rf /var/lib/apt/lists/*
-
-# Copy and clean the source
-COPY web /pgadmin4/web
-COPY .git /pgadmin4/.git
-RUN rm -rf /pgadmin4/web/*.log /pgadmin4/web/config_*.py /pgadmin4/web/node_modules
-
-WORKDIR /pgadmin4/web
-RUN yarn set version stable && \
-    yarn install && \
-    yarn run bundle && \
-    rm -rf node_modules yarn.lock package.json
-
-
-#########################################################################
-# Create the base environment for Python
-#########################################################################
-
-FROM debian:bookworm AS env-builder
-
-COPY requirements.txt /
-RUN apt-get update && apt-get install -y \
-    python3 \
-    python3-pip \
-    python3-venv \
-    build-essential \
-    libssl-dev \
-    libffi-dev \
-    libpq-dev \
-    libkrb5-dev \
-    rustc \
-    cargo \
-    zlib1g-dev \
-    libjpeg-dev \
-    libpng-dev \
-    python3-dev && \
-    python3 -m venv /venv && \
-    /venv/bin/pip install --upgrade "pip>=26.2.2" -r requirements.txt && \
-    rm -rf /var/lib/apt/lists/*
-
-#########################################################################
-# Build the documentation
-#########################################################################
-
-FROM env-builder AS docs-builder
-
-# Install Sphinx
-RUN apt-get update && apt-get install -y locales && \
-    echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && \
-    locale-gen && \
-    update-locale LANG=en_US.UTF-8 && \
-    /venv/bin/python3 -m pip install sphinx sphinxcontrib-youtube
-
-# Copy the docs from the local tree. Explicitly remove any existing builds that may be present
-COPY docs /pgadmin4/docs
-COPY web /pgadmin4/web
-
-
-# Build the docs and clean up
-RUN rm -rf /pgadmin4/docs/en_US/_build && \
-    LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 /venv/bin/sphinx-build /pgadmin4/docs/en_US /pgadmin4/docs/en_US/_build/html && \
-    rm -rf /pgadmin4/docs/en_US/_build/html/.doctrees \
-           /pgadmin4/docs/en_US/_build/html/_sources \
-           /pgadmin4/docs/en_US/_build/html/_static/*.png
-
-
-
-#########################################################################
-# Final Container
-#########################################################################
-
-FROM debian:bookworm
-
-# Environment variables
-ENV PGADMIN_LISTEN_PORT=8080
-ENV PGADMIN_DISABLE_POSTFIX="True"
-ENV PGADMIN_CONFIG_SERVER_MODE="False"
-ENV PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED="False"
-ENV PGADMIN_SETUP_PASSWORD="pgadmin-setup-secret"
-ENV PGADMIN_SETUP_EMAIL="user@domain.com"
-ENV PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED="False"
-
-ENV PYTHONPATH=/pgadmin4/
-
-ENV OPENSSL_FORCE_FIPS_MODE=0
-
+#############################################################################
+# Stage 1 -- rebuild the web bundle with the HeLx JS security patches.
+#
+# dpage/pgadmin4 ships only compiled bundles, so the _.escape() XSS fixes in
+# partition.ui.js / table.ui.js cannot be patched at runtime; they need webpack
+# to re-run over the pinned source. That source is fetched here and never
+# committed to this repo.
+#############################################################################
+FROM ${NODE_IMAGE} AS web-builder
+ARG UPSTREAM_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates && \
-    install -d /usr/share/postgresql-common/pgdg && \
-    curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc && \
-    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
-        postgresql-client-14 postgresql-client-15 postgresql-client-16 \
-        postgresql-client-17 postgresql-client-18 && \
-    for v in 14 15 16 17 18; do ln -s /usr/lib/postgresql/$v/bin /usr/local/pgsql-$v; done && \
+      git ca-certificates python3 build-essential && \
     rm -rf /var/lib/apt/lists/*
 
+WORKDIR /src
+RUN git clone --depth 1 --branch "${UPSTREAM_TAG}" \
+      https://github.com/pgadmin-org/pgadmin4.git .
 
+COPY patches/web/ /patches/web/
+RUN for p in /patches/web/*.patch; do echo ">> applying $p"; git apply -p1 "$p"; done
 
-# Copy in the startup scripts
-COPY pkg/docker/run_pgadmin.py /pgadmin4/
-COPY pkg/docker/gunicorn_config.py /pgadmin4/
-COPY pkg/docker/entrypoint.sh /entrypoint.sh
+WORKDIR /src/web
+RUN corepack enable && corepack prepare yarn@3.6.4 --activate && \
+    yarn install && \
+    yarn run bundle
 
-# Config and startup files
+#############################################################################
+# Stage 2 -- the HeLx image: official pgAdmin + patches + overlay.
+#############################################################################
+FROM ${BASE_IMAGE}:${BASE_IMAGE_TAG} AS final
+ARG BASE_IMAGE_TAG
+ARG UPSTREAM_TAG
+
+LABEL org.opencontainers.image.title="pgAdmin 4 for HeLx" \
+      org.opencontainers.image.source="https://github.com/helxplatform/pgadmin4-ldap" \
+      org.helx.upstream.image="dpage/pgadmin4:${BASE_IMAGE_TAG}" \
+      org.helx.upstream.tag="${UPSTREAM_TAG}"
+
+# HeLx runtime defaults. The stock dpage /entrypoint.sh reads these PGADMIN_*
+# env vars (writing PGADMIN_CONFIG_* into config_distro.py) and, in desktop
+# mode, skips the DEFAULT_EMAIL/PASSWORD requirement. These carry forward the
+# old fork's desktop-mode configuration; a deployment can override any of them.
+ENV PGADMIN_LISTEN_PORT=8080 \
+    PGADMIN_DISABLE_POSTFIX="True" \
+    PGADMIN_CONFIG_SERVER_MODE="False" \
+    PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED="False" \
+    PGADMIN_DEFAULT_EMAIL="user@domain.com" \
+    PGADMIN_DEFAULT_PASSWORD="pgadmin-setup-secret" \
+    PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED="False" \
+    PYTHONPATH=/pgadmin4/
+
+USER root
+
+# Apply the runtime (Python + Jinja template) security patches onto pgAdmin's
+# own source in the image. `patch` is not in the Alpine base; add it only for
+# this step and remove it again so the image gains no lasting tooling.
+COPY patches/runtime/ /patches/runtime/
+RUN apk add --no-cache --virtual .helx-patch patch && \
+    for p in /patches/runtime/*.patch; do \
+      echo ">> applying $p"; \
+      patch -p2 -d /pgadmin4 < "$p"; \
+    done && \
+    apk del .helx-patch && \
+    rm -rf /patches
+
+# Overlay the rebuilt web bundle carrying the JS security fixes.
+COPY --from=web-builder /src/web/pgadmin/static/js/generated \
+     /pgadmin4/pgadmin/static/js/generated
+
+# HeLx startup overlay (start.sh, start-pgadmin.sh, /helx) and system config
+# (/etc/pgadmin/config_system.py). HeLx runs this under an arbitrary UID, so
+# the overlay must not assume the image's own user owns anything.
 COPY root /
 
-# Code and docs
-COPY --from=app-builder /pgadmin4/web /pgadmin4
-COPY --from=docs-builder /pgadmin4/docs/en_US/_build/html/ /pgadmin4/docs
-
-# Dependencies
-COPY DEPENDENCIES /pgadmin4/DEPENDENCIES
-
-# Install packages including LDAP
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    ca-certificates \
-    curl \
-    gnupg \
-    krb5-user \
-    less \
-    libcap2-bin \
-    libjpeg-dev \
-    libnss-ldapd \
-    lsb-release \
-    openssl \
-    python3 \
-    python3-pip \
-    python3-venv \
-    tzdata \
-    vim \
-    less \
-    postgresql-common
-
-# eMudhra CA compromise (DSA-6572-1): require the bookworm-security
-# ca-certificates that distrusts "emSign ECC Root CA - G3", so a stale cached
-# layer can never ship the compromised root.
-RUN apt-get update && \
-    apt-get install -y --only-upgrade ca-certificates && \
-    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge 20250419~deb12u2 && \
-    update-ca-certificates --fresh && \
-    ! ls /etc/ssl/certs /usr/share/ca-certificates/mozilla | grep -q "emSign_ECC_Root_CA_-_G3" && \
-    # Debian's python3-pip already resolves certifi.where() to the system
-    # bundle; point its stale vendored cacert.pem there too.
-    ln -sf /etc/ssl/certs/ca-certificates.crt /usr/lib/python3/dist-packages/pip/_vendor/certifi/cacert.pem
-
-COPY --from=env-builder /venv /venv
-
-RUN /venv/bin/pip install psycopg[binary,pool] gunicorn==23.0.0 && \
-    rm -rf /var/lib/apt/lists/* && \
-    ! find / -xdev -name cacert.pem -exec grep -l "emSign ECC Root CA - G3" {} + | grep .
-
+# Make the paths the entrypoint writes to usable by an arbitrary UID in group 0,
+# as the OpenShift restricted SCC assigns. config_distro.py is created+writable
+# the same way the upstream fork did, so the stock /entrypoint.sh can write it.
 RUN mkdir -p /run/pgadmin /var/lib/pgadmin && \
     chgrp -R 0 /home /pgadmin4 /venv && \
     chmod -R g=u /home /pgadmin4 /venv && \
@@ -192,20 +108,10 @@ RUN mkdir -p /run/pgadmin /var/lib/pgadmin && \
     chmod 1777 /run/pgadmin /var/lib/pgadmin && \
     touch /pgadmin4/config_distro.py && \
     chown root:root /pgadmin4/config_distro.py && \
-    chmod 1777 /pgadmin4/config_distro.py && \
-    chmod 0644 /etc/passwd   && \
-    chmod 0600 /etc/passwd-  && \
-    chmod 0644 /etc/group    && \
-    chmod 0600 /etc/group-   && \
-    chmod 0640 /etc/gshadow  && \
-    chmod 0640 /etc/gshadow- && \
-    chmod 0640 /etc/shadow   && \
-    chmod 0600 /etc/shadow-
+    chmod 1777 /pgadmin4/config_distro.py
 
-# No USER directive: HeLx runs this under OpenShift's restricted SCC (arbitrary
-# UID), and start.sh derives identity dynamically (id -u) plus the injected
-# /helx/*.sh overlay. A hardcoded `USER pgadmin` referenced a user that is never
-# created -- ignored in-cluster and breaks plain `docker run`.
+# No USER directive: HeLx runs under OpenShift's restricted SCC (arbitrary UID);
+# root/start.sh derives identity dynamically (id -u) plus the /helx/*.sh overlay.
 
 VOLUME /var/lib/pgadmin
 EXPOSE 80 443

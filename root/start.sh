@@ -35,8 +35,11 @@ do
   $INIT_SCRIPT
 done
 
-# Change CWD to /home/$USER so it is the starting point for shells.
-cd $HOME
+# Change CWD to /home/$USER so it is the starting point for shells. HeLx runs
+# under an arbitrary UID whose home directory may not exist on the base image;
+# /home is group-0 writable (see Dockerfile), so create it before cd.
+mkdir -p "$HOME"
+cd "$HOME"
 
 # Where user-specific non-essential (cached) data should be written (analogous to /var/cache).
 # Should default to $HOME/.cache.
