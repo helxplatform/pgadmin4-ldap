@@ -1,15 +1,16 @@
 name: Check-Upstream-pgAdmin
-# Watches upstream (pgadmin-org/pgadmin4) for new releases. When one is newer
-# than the release this image is pinned to (config.env), it opens a draft PR
-# that BUMPS THE PIN -- not a source merge. Because this repo is a thin wrapper
-# over dpage/pgadmin4 (no vendored source), following upstream is two one-line
-# edits (BASE_IMAGE_TAG + UPSTREAM_TAG), so the PR has zero merge conflicts.
+# Management pane + auto-PR for following upstream pgAdmin (pgadmin-org/pgadmin4).
 #
-# The one thing that can break across a bump is a patch no longer applying to
-# the new source. This workflow checks that up front -- it clones the new tag
-# and runs `git apply --check` on every patch -- and reports the result in the
-# PR, so a patch that needs refreshing is a loud, named signal on 7 small files
-# instead of a silent 5,500-file merge conflict.
+# EVERY run (scheduled or manual) renders a status dashboard in the Actions run
+# summary: the version we pin (config.env) vs the newest upstream release, how
+# far behind we are, and the health of every patch against the pin we ship. It
+# is the one place to answer "where are we and is anything broken?" at a glance.
+#
+# When upstream is newer than the pin, it ALSO opens a draft PR that bumps the
+# pin (BASE_IMAGE_TAG + UPSTREAM_TAG) and reports whether each patch still
+# applies to the NEW release -- a loud, named signal on ~8 small files instead
+# of a silent 5,500-file merge, because this repo is a thin wrapper with no
+# vendored source.
 on:
   schedule:
     # Mondays 13:00 UTC. Upstream releases are irregular; weekly is plenty.
@@ -42,36 +43,73 @@ jobs:
           CURRENT_TAG="$(grep -E '^UPSTREAM_TAG=' config.env | cut -d= -f2 | tr -d '"')"
           CURRENT="$(echo "${CURRENT_TAG}" | sed 's/^REL-//; s/_/./')"
 
-          # Newest upstream release tag.
-          UPSTREAM="$(git ls-remote --tags \
+          # Every upstream release, newest last.
+          ALL="$(git ls-remote --tags \
               https://github.com/pgadmin-org/pgadmin4.git 'REL-*' \
             | grep -oE 'REL-[0-9]+_[0-9]+$' \
             | sed 's/^REL-//; s/_/./' \
-            | sort -t. -k1,1n -k2,2n | tail -1)"
+            | sort -t. -k1,1n -k2,2n -u)"
+          UPSTREAM="$(echo "${ALL}" | tail -1)"
           [ -n "${UPSTREAM}" ] || { echo "::error::no upstream REL-* tags found"; exit 1; }
 
-          HIGHEST="$(printf '%s\n%s\n' "${CURRENT}" "${UPSTREAM}" \
-            | sort -t. -k1,1n -k2,2n | tail -1)"
-          NEWER=false
-          [ "${HIGHEST}" = "${UPSTREAM}" ] && [ "${UPSTREAM}" != "${CURRENT}" ] && NEWER=true
+          # How many releases we are behind the pin.
+          CMAJ="${CURRENT%%.*}"; CMIN="${CURRENT##*.}"
+          BEHIND="$(echo "${ALL}" | awk -F. -v a="${CMAJ}" -v b="${CMIN}" \
+            '($1>a)||($1==a&&$2>b){n++} END{print n+0}')"
 
+          NEWER=false
+          [ "${BEHIND}" != "0" ] && NEWER=true
           UPSTREAM_TAG="REL-$(echo "${UPSTREAM}" | tr . _)"
-          echo "Pinned: ${CURRENT} (${CURRENT_TAG}); newest upstream: ${UPSTREAM} (${UPSTREAM_TAG}); newer=${NEWER}"
+
+          echo "Pinned ${CURRENT} (${CURRENT_TAG}); newest ${UPSTREAM} (${UPSTREAM_TAG}); behind=${BEHIND}; newer=${NEWER}"
           {
             echo "current=${CURRENT}"
             echo "current_tag=${CURRENT_TAG}"
             echo "upstream=${UPSTREAM}"
             echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "behind=${BEHIND}"
             echo "newer=${NEWER}"
             echo "branch=upstream-sync/${UPSTREAM_TAG}"
           } >> "$GITHUB_OUTPUT"
+
+          STATUS="✅ up to date"
+          [ "${NEWER}" = "true" ] && STATUS="⬆️ update available"
           {
-            echo "### Upstream pgAdmin check"
-            echo "| | version |"
+            echo "## pgAdmin update status — ${STATUS}"
+            echo ""
+            echo "| | version | tag |"
+            echo "|---|---|---|"
+            echo "| **Pinned (this image)** | \`${CURRENT}\` | \`${CURRENT_TAG}\` |"
+            echo "| **Newest upstream** | \`${UPSTREAM}\` | \`${UPSTREAM_TAG}\` |"
+            echo "| **Behind by** | **${BEHIND}** release(s) | |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Patch health against the pinned release
+        id: health
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.compare.outputs.current_tag }}"
+          git clone --depth 1 --branch "${TAG}" \
+            https://github.com/pgadmin-org/pgadmin4.git /tmp/pin 2>/dev/null
+          TOTAL=0; OK=0; LINES=""
+          for p in patches/runtime/*.patch patches/web/*.patch; do
+            TOTAL=$((TOTAL+1))
+            if git -C /tmp/pin apply --check "${GITHUB_WORKSPACE}/${p}" 2>/dev/null; then
+              OK=$((OK+1)); LINES="${LINES}| \`${p}\` | ✅ applies |"$'\n'
+            else
+              LINES="${LINES}| \`${p}\` | ❌ **does not apply** |"$'\n'
+            fi
+          done
+          BADGE="✅"; [ "${OK}" != "${TOTAL}" ] && BADGE="❌"
+          echo "ok=${OK}" >> "$GITHUB_OUTPUT"
+          echo "total=${TOTAL}" >> "$GITHUB_OUTPUT"
+          {
+            echo ""
+            echo "### Patch health vs \`${TAG}\` — ${BADGE} ${OK}/${TOTAL} apply"
+            echo ""
+            echo "| patch | status |"
             echo "|---|---|"
-            echo "| This image (config.env) | \`${CURRENT}\` (\`${CURRENT_TAG}\`) |"
-            echo "| Newest upstream release | \`${UPSTREAM}\` (\`${UPSTREAM_TAG}\`) |"
-            echo "| Update needed | **${NEWER}** |"
+            printf '%s' "${LINES}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Skip if this release is already in flight
@@ -87,6 +125,9 @@ jobs:
           if [ "${COUNT}" != "0" ] || [ "${BRANCH_EXISTS}" != "0" ]; then
             echo "Already in flight (pr=${COUNT}, branch=${BRANCH_EXISTS})."
             echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> [!NOTE]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> A bump for \`${BRANCH}\` is already open — no new PR created." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -98,7 +139,7 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.compare.outputs.upstream_tag }}"
           git clone --depth 1 --branch "${TAG}" \
-            https://github.com/pgadmin-org/pgadmin4.git /tmp/up
+            https://github.com/pgadmin-org/pgadmin4.git /tmp/up 2>/dev/null
           RESULT=""
           FAILED=0
           for p in patches/runtime/*.patch patches/web/*.patch; do
@@ -115,6 +156,11 @@ jobs:
             printf '%s' "${RESULT}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+          BADGE="✅ all apply"; [ "${FAILED}" != "0" ] && BADGE="❌ ${FAILED} need refresh"
+          {
+            echo ""
+            echo "### Bump readiness vs \`${TAG}\` — ${BADGE}"
+          } >> "$GITHUB_STEP_SUMMARY"
           echo "${RESULT}"
 
       - name: Bump the pin and push the branch
@@ -183,9 +229,12 @@ jobs:
           if gh pr create --draft --base master --head "${BRANCH}" \
                --title "${TITLE}" --body-file "${BODY}"; then
             echo "Draft PR created."
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "➡️ **Draft PR opened:** \`${TITLE}\`" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::Could not auto-create the PR (org policy may block it). Branch is pushed; open it manually."
             {
+              echo ""
               echo "### ⚠️ Open the bump PR manually"
               echo "Branch \`${BRANCH}\` is pushed. **[→ Open PR](${NEW_PR_URL})** (set to draft)."
               echo ""

@@ -14,7 +14,7 @@ export
 IMAGE      ?= $(APP_NAME)
 REMOTE     ?= $(IMAGE_REPO)/$(APP_NAME)
 
-.PHONY: build run smoke push print
+.PHONY: build run smoke push print status
 
 build:
 	docker build \
@@ -74,3 +74,36 @@ push:
 
 print:
 	@echo "IMAGE=$(IMAGE) BASE=$(BASE_IMAGE):$(BASE_IMAGE_TAG) UPSTREAM=$(UPSTREAM_TAG) VERSION=$(VERSION)"
+
+# Local mirror of the Check-Upstream-pgAdmin "management pane": pinned vs newest
+# upstream release, how far behind, and whether every patch still applies to the
+# pin we ship. Needs git + network (shallow-clones the pinned tag to check).
+status:
+	@set -eu; \
+	cur_tag="$(UPSTREAM_TAG)"; \
+	cur="$$(echo "$$cur_tag" | sed 's/^REL-//; s/_/./')"; \
+	all="$$(git ls-remote --tags https://github.com/pgadmin-org/pgadmin4.git 'REL-*' \
+	       | grep -oE 'REL-[0-9]+_[0-9]+$$' | sed 's/^REL-//; s/_/./' \
+	       | sort -t. -k1,1n -k2,2n -u)"; \
+	up="$$(echo "$$all" | tail -1)"; \
+	cmaj="$${cur%%.*}"; cmin="$${cur##*.}"; \
+	behind="$$(echo "$$all" | awk -F. -v a="$$cmaj" -v b="$$cmin" '($$1>a)||($$1==a&&$$2>b){n++} END{print n+0}')"; \
+	state="up to date"; [ "$$behind" != "0" ] && state="UPDATE AVAILABLE"; \
+	echo "pgAdmin update status -- $$state"; \
+	echo "  pinned (this image): $$cur  ($$cur_tag)"; \
+	echo "  newest upstream:     $$up  (REL-$$(echo $$up | tr . _))"; \
+	echo "  behind by:           $$behind release(s)"; \
+	echo "patch health vs $$cur_tag:"; \
+	tmp="$$(mktemp -d)"; \
+	git clone --depth 1 --branch "$$cur_tag" https://github.com/pgadmin-org/pgadmin4.git "$$tmp/src" >/dev/null 2>&1; \
+	ok=0; total=0; \
+	for p in patches/runtime/*.patch patches/web/*.patch; do \
+	  total=$$((total+1)); \
+	  if git -C "$$tmp/src" apply --check "$(CURDIR)/$$p" >/dev/null 2>&1; then \
+	    echo "  OK  $$p"; ok=$$((ok+1)); \
+	  else \
+	    echo "  XX  $$p  (does not apply)"; \
+	  fi; \
+	done; \
+	rm -rf "$$tmp"; \
+	echo "  => $$ok/$$total patches apply"

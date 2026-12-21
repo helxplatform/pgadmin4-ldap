@@ -15,6 +15,7 @@ merge conflicts.
 make build    # build from the pinned upstream (needs Docker + network)
 make smoke    # start the image and assert it serves + the patches are in effect
 make run      # run locally on http://localhost:8080
+make status   # pinned vs newest upstream + patch health (the update pane, locally)
 ```
 
 ## What this image adds to `dpage/pgadmin4`
@@ -32,8 +33,11 @@ by a **sidecar**, not baked in here.
 ## CI
 
 - `HeLx-Build-Push-Image` — build → smoke test → push to `containers.renci.org`.
-- `Check-Upstream-pgAdmin` — weekly; opens a draft PR bumping the pin when a
-  newer upstream release exists, and reports whether each patch still applies.
+- `Check-Upstream-pgAdmin` — weekly (or on demand). Every run renders an update
+  **status pane** in the Actions run summary (pinned vs newest upstream, how far
+  behind, and per-patch health against the pin). When upstream is newer it also
+  opens a draft PR bumping the pin and reports whether each patch still applies
+  to the new release. `make status` prints the same pane locally.
 
 Licensed under the PostgreSQL Licence (see [LICENSE](LICENSE)); pgAdmin is a
 trademark of the pgAdmin Development Team.
