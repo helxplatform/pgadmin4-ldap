@@ -49,4 +49,29 @@ DESKTOP_USER="user@domain.com"
 
 # Password exec commands run arbitrary shell commands when connecting, and a
 # server definition carrying one can be imported from a shared directory.
+# NOTE: deprecated upstream as of pgAdmin 9.19 (no longer has effect); kept
+# here harmlessly for older bases. Desktop-mode passexec is now the upstream
+# default, which is why the fork's old passexec patches were dropped.
 ENABLE_SERVER_PASS_EXEC_CMD = False
+
+##########################################################################
+# HeLx security hardening
+#
+# These are plain settings, so they live here in the system-config overlay
+# rather than as a patch to the frequently-changed web/config.py. evaluate_
+# config.py folds config_system.py into the config module namespace, so a new
+# key defined here (e.g. SOCKETIO_CORS_ALLOWED_ORIGINS) is visible as
+# config.<NAME> at runtime -- which is what the socket.io patch relies on.
+##########################################################################
+
+# Origins allowed to open Socket.IO connections (PSQL tool, ERD, Schema Diff).
+# None accepts only the origin pgAdmin is served from (derived from Host and
+# X-Forwarded-Proto/X-Forwarded-Host). Upstream hard-codes "*", which lets any
+# site open these connections, including the PSQL terminal; patch 10 makes
+# socketio.init_app honour this setting instead. Set to a list such as
+# ['https://pgadmin.example.com'] if a proxy rewrites those headers.
+SOCKETIO_CORS_ALLOWED_ORIGINS = None
+
+# HeLx serves pgAdmin inside a reverse-proxied iframe path; the stricter
+# upstream default breaks window interactions there.
+CROSS_ORIGIN_OPENER_POLICY = "unsafe-none"
