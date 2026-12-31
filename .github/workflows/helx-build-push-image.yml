@@ -27,10 +27,12 @@ jobs:
         id: vars
         run: echo "short_sha=$(git rev-parse --short ${{ github.sha }})" >> $GITHUB_OUTPUT
 
-      - name: Read version from config.env
+      - name: Derive image version (mirrors upstream pgAdmin)
         id: version
         run: |
-          VERSION=$(grep '^VERSION=' config.env | cut -d'=' -f2 | tr -d '"')
+          # Single source of truth: Makefile derives v<BASE_IMAGE_TAG>.<WRAPPER_PATCH>
+          # from config.env, so the registry tag can never drift from the pin.
+          VERSION=$(make -s version)
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
           echo "Using version: ${VERSION}"
 
@@ -72,8 +74,12 @@ jobs:
 
       - name: Tag and push
         if: github.event_name != 'pull_request'
+        # TAGS is multi-line; pass it via env and word-split, NOT inlined as
+        # ${{ ... }} into `for ... in`, whose embedded newlines break the shell.
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
         run: |
-          for tag in ${{ steps.tags.outputs.tags }}; do
+          for tag in $TAGS; do
             docker tag pgadmin4-ldap "$tag"
             docker push "$tag"
           done

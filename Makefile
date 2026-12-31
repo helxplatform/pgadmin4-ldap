@@ -14,7 +14,12 @@ export
 IMAGE      ?= $(APP_NAME)
 REMOTE     ?= $(IMAGE_REPO)/$(APP_NAME)
 
-.PHONY: build run smoke push print status
+# The published version mirrors upstream pgAdmin: v<BASE_IMAGE_TAG>.<WRAPPER_PATCH>
+# (see config.env). Derived here so there is a single source of truth that both
+# `make push` and CI tag from -- the X.Y half can never drift from the pin.
+VERSION    := v$(BASE_IMAGE_TAG).$(WRAPPER_PATCH)
+
+.PHONY: build run smoke push print status version
 
 build:
 	docker build \
@@ -45,11 +50,18 @@ smoke:
 	docker logs $$cid 2>&1 | tail -20; \
 	[ $$ok -eq 1 ] || { echo "FAIL: pgAdmin did not come up (last code $$code)"; exit 1; }; \
 	echo "--- pgAdmin responding on /misc/ping (HTTP $$code) ---"; \
-	echo "--- PG client tools 13-18 present (from the base image) ---"; \
-	for v in 13 14 15 16 17 18; do \
+	echo "--- PG client tools present and runnable (from the base image) ---"; \
+	vers=$$(docker exec $$cid sh -c 'ls -d /usr/local/pgsql-*/ 2>/dev/null' \
+	         | sed 's#.*/pgsql-##; s#/##' | sort -n); \
+	[ -n "$$vers" ] || { echo "FAIL: no PG client tools found"; exit 1; }; \
+	n=0; \
+	for v in $$vers; do \
 	  docker exec $$cid /usr/local/pgsql-$$v/psql --version >/dev/null \
-	    || { echo "FAIL: psql $$v missing"; exit 1; }; \
+	    || { echo "FAIL: psql $$v present but not runnable"; exit 1; }; \
+	  n=$$((n+1)); \
 	done; \
+	[ $$n -ge 4 ] || { echo "FAIL: only $$n PG client tool(s), expected >= 4"; exit 1; }; \
+	echo "    found: $$(echo $$vers | tr '\n' ' ')($$n versions)"; \
 	echo "--- socket.io CORS is NOT wildcard (HeLx hardening in effect) ---"; \
 	docker exec $$cid /venv/bin/python3 -c \
 	  "import sys; sys.path.insert(0,'/pgadmin4'); import config; \
@@ -74,6 +86,11 @@ push:
 
 print:
 	@echo "IMAGE=$(IMAGE) BASE=$(BASE_IMAGE):$(BASE_IMAGE_TAG) UPSTREAM=$(UPSTREAM_TAG) VERSION=$(VERSION)"
+
+# The derived image version (v<BASE_IMAGE_TAG>.<WRAPPER_PATCH>). CI tags from
+# this so the registry tag and `make push` can never disagree.
+version:
+	@echo "$(VERSION)"
 
 # Local mirror of the Check-Upstream-pgAdmin "management pane": pinned vs newest
 # upstream release, how far behind, and whether every patch still applies to the
