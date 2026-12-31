@@ -179,6 +179,9 @@ jobs:
           git checkout -b "${BRANCH}"
           sed -i -E "s|^BASE_IMAGE_TAG=.*|BASE_IMAGE_TAG=${VER}|" config.env
           sed -i -E "s|^UPSTREAM_TAG=.*|UPSTREAM_TAG=${TAG}|" config.env
+          # New upstream release -> the published version is v${VER}.0; reset our
+          # wrapper patch counter (the derived tag's X.Y half tracks the pin).
+          sed -i -E "s|^WRAPPER_PATCH=.*|WRAPPER_PATCH=0|" config.env
           git add config.env
           git commit -m "Bump pgAdmin to ${VER} (${TAG})"
           git push origin "${BRANCH}"
