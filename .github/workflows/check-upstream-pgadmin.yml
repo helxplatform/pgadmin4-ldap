@@ -183,6 +183,11 @@ jobs:
         if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Passed via env, NOT inlined as ${{ ... }} into the script below: the
+          # report contains backticks, and GitHub substitutes expression text
+          # into the script SOURCE, so inlined backticks would be run as command
+          # substitution and eat the patch names. A shell variable is not rescanned.
+          PATCH_REPORT: ${{ steps.patches.outputs.patch_report }}
         run: |
           set -euo pipefail
           CURRENT="${{ steps.compare.outputs.current }}"
@@ -204,7 +209,7 @@ jobs:
             echo ""
             echo "### Patch verification against \`${UPSTREAM_TAG}\`"
             echo ""
-            echo "${{ steps.patches.outputs.patch_report }}"
+            echo "${PATCH_REPORT}"
             echo ""
             if [ "${FAILED}" != "0" ]; then
               echo "> [!WARNING]"
