@@ -41,7 +41,15 @@ done
 # for the case of a non-default $USER on a writable FS, and must never abort
 # startup when the root FS is read-only.
 mkdir -p "$HOME" 2>/dev/null || true
-cd "$HOME"
+# Both the mkdir above and this cd must be non-fatal: under a read-only root FS
+# with a non-default $USER, /home/$USER neither exists (only the default user's
+# home is created at build time) nor can be created, and a bare `cd` would abort
+# startup under `set -e`. Fall back to a writable dir so pgAdmin still starts
+# (its data dir is set explicitly via PGADMIN_CONFIG_DATA_DIR, not $HOME).
+if ! cd "$HOME" 2>/dev/null; then
+  export HOME=/tmp
+  cd "$HOME" 2>/dev/null || cd /
+fi
 
 # Where user-specific non-essential (cached) data should be written (analogous to /var/cache).
 # Should default to $HOME/.cache.
