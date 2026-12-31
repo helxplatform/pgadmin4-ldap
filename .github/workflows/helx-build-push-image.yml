@@ -44,6 +44,12 @@ jobs:
       - name: Smoke test the image
         run: make smoke
 
+      # Hardening gate: the image must also serve under the HeLx read-only-root
+      # app-spec (readOnlyRootFilesystem + non-default $USER). The plain smoke
+      # above runs a writable root and would miss a read-only-root regression.
+      - name: Smoke test under read-only root
+        run: make smoke-rofs
+
       - name: Compute image tags
         id: tags
         run: |

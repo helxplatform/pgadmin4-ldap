@@ -19,7 +19,7 @@ REMOTE     ?= $(IMAGE_REPO)/$(APP_NAME)
 # `make push` and CI tag from -- the X.Y half can never drift from the pin.
 VERSION    := v$(BASE_IMAGE_TAG).$(WRAPPER_PATCH)
 
-.PHONY: build run smoke push print status version
+.PHONY: build run smoke smoke-rofs push print status version
 
 build:
 	docker build \
@@ -76,6 +76,36 @@ smoke:
 	  /pgadmin4/pgadmin/utils/passexec.py; \
 	echo "(the two JS XSS patches are gated by git apply in the web-builder stage)"; \
 	echo "SMOKE OK"
+
+# Prove the image actually RUNS under the HeLx read-only-rootfs hardening. The
+# plain `smoke` above uses a writable root and so cannot catch a regression that
+# only breaks under readOnlyRootFilesystem (e.g. a script that writes to / at
+# runtime). This mirrors the helx-apps app-spec: read-only root, the writable
+# emptyDirs as tmpfs, an arbitrary non-default $USER (whose /home does not exist
+# and cannot be created), and the data dir pointed at the writable mount.
+smoke-rofs:
+	@set -eu; \
+	cid=$$(docker run -d --read-only \
+	        --tmpfs /tmp --tmpfs /var/lib/pgadmin --tmpfs /pgadmin-distro-config \
+	        -u $(UID):$(GID) -p $(HOST_PORT):$(CONTAINER_PORT) \
+	        -e NB_PREFIX=/ -e USER=rofsprobe -e CURRENT_UID=$(UID) \
+	        -e PGADMIN_CONFIG_DATA_DIR=/var/lib/pgadmin \
+	        -e PGADMIN_CUSTOM_CONFIG_DISTRO_FILE=/pgadmin-distro-config/config_distro.py \
+	        -e PGADMIN_DISABLE_POSTFIX=1 \
+	        $(IMAGE)); \
+	trap "docker rm -f $$cid >/dev/null 2>&1 || true" EXIT; \
+	echo "--- read-only-root smoke: image must serve under readOnlyRootFilesystem ---"; \
+	ok=0; code=000; \
+	for i in $$(seq 1 120); do \
+	  code=$$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$(HOST_PORT)/misc/ping" || true); \
+	  if [ "$$code" = "200" ]; then ok=1; break; fi; \
+	  if [ "$$(docker inspect -f '{{.State.Running}}' $$cid 2>/dev/null)" != "true" ]; then \
+	    echo "FAIL: container exited under read-only root"; docker logs $$cid 2>&1 | tail -30; exit 1; fi; \
+	  sleep 2; \
+	done; \
+	docker logs $$cid 2>&1 | tail -6; \
+	[ $$ok -eq 1 ] || { echo "FAIL: pgAdmin did not serve under read-only root (last code $$code)"; exit 1; }; \
+	echo "--- read-only-root smoke OK (HTTP 200 under readOnlyRootFilesystem + non-default USER) ---"
 
 push:
 	@for tag in $(VERSION) $(VERSION)-$$(git rev-parse --short HEAD); do \
