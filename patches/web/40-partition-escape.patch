@@ -1,0 +1,13 @@
+diff --git a/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/partitions/static/js/partition.ui.js b/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/partitions/static/js/partition.ui.js
+index 54b657995..e79c1e07e 100644
+--- a/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/partitions/static/js/partition.ui.js
++++ b/web/pgadmin/browser/server_groups/servers/databases/schemas/tables/partitions/static/js/partition.ui.js
+@@ -351,7 +351,7 @@ export default class PartitionTableSchema extends BaseUISchema {
+       group: 'partition', mode: ['edit'],
+       type: (state)=>({
+         type: 'note',
+-        text: state.partition_scheme || '',
++        text: _.escape(state.partition_scheme || ''),
+       }),
+       min_version: 100000,
+     },

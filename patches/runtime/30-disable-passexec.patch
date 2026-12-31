@@ -1,0 +1,20 @@
+diff --git a/web/pgadmin/utils/passexec.py b/web/pgadmin/utils/passexec.py
+index 2993b6cab..7cd2d4858 100644
+--- a/web/pgadmin/utils/passexec.py
++++ b/web/pgadmin/utils/passexec.py
+@@ -209,9 +209,12 @@ class PasswordExec:
+         self.last_result = None
+ 
+     def get(self):
+-        if config.SERVER_MODE:
+-            # Arbitrary shell execution on server is a security risk
+-            raise NotImplementedError('Passexec not available in server mode')
++        # HeLx hardening: free-text password exec commands are arbitrary shell
++        # execution. Upstream blocks them only in server mode, leaving them
++        # enabled in desktop mode -- which is how HeLx runs pgAdmin, and a
++        # server definition carrying one can be imported from a shared
++        # directory. Disable in all modes.
++        raise NotImplementedError('Password exec command is disabled')
+         driver = get_driver(config.PG_DEFAULT_DRIVER)
+         self.cmd = str(self.cmd)
+         self.cmd = self.cmd.replace('%HOSTNAME%', self.host or '')

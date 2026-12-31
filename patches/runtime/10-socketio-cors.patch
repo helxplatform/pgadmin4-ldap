@@ -1,0 +1,12 @@
+diff --git a/web/pgadmin/__init__.py b/web/pgadmin/__init__.py
+index 619f466b2..d7402d239 100644
+--- a/web/pgadmin/__init__.py
++++ b/web/pgadmin/__init__.py
+@@ -995,5 +995,6 @@ def create_app(app_name=None):
+     ##########################################################################
+     # All done!
+     ##########################################################################
+-    socketio.init_app(app, cors_allowed_origins="*")
++    socketio.init_app(
++        app, cors_allowed_origins=config.SOCKETIO_CORS_ALLOWED_ORIGINS)
+     return app

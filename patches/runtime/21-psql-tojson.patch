@@ -1,0 +1,32 @@
+diff --git a/web/pgadmin/tools/psql/__init__.py b/web/pgadmin/tools/psql/__init__.py
+index e013748ba..7915b1b34 100644
+--- a/web/pgadmin/tools/psql/__init__.py
++++ b/web/pgadmin/tools/psql/__init__.py
+@@ -111,12 +111,12 @@ def panel(trans_id):
+             params['role'] = underscore_escape(data['role'])
+         set_env_variables(is_win=_platform == 'win32')
+         return render_template("psql/index.html",
+-                               params=json.dumps(params))
++                               params=params)
+     else:
+         params['error'] = 'The server was not found.'
+         return render_template(
+             "psql/index.html",
+-            params=json.dumps(params))
++            params=params)
+ 
+ 
+ def set_env_variables(is_win=False):
+diff --git a/web/pgadmin/tools/psql/templates/psql/index.html b/web/pgadmin/tools/psql/templates/psql/index.html
+index df4cdb637..cb369adbe 100644
+--- a/web/pgadmin/tools/psql/templates/psql/index.html
++++ b/web/pgadmin/tools/psql/templates/psql/index.html
+@@ -42,7 +42,7 @@ try {
+         function() {
+             require(['sources/generated/psql_tool'], function(module) {
+             window.pgAdmin.Tools.Psql.loadComponent(
+-                document.getElementById('psql-container'),{{ params|safe }});
++                document.getElementById('psql-container'),{{ params|tojson }});
+         }, function() {
+             console.log(arguments);
+         });

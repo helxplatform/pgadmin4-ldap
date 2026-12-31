@@ -1,14 +1,6 @@
-web/node_modules
-web/config_*.py
-web/*.log
-web/regression
-web/**/tests/
-web/**/*.pyc
-web/**/__pycache__
-.DS_Store
-web/pgadmin/messages.pot
-web/pgadmin/translations/??/LC_MESSAGES/messages.po
-Dockerfile
-docs/en_US/_build/**/*
-src-build/**/*
-dist/**/*
+# The HeLx image needs only the patches and the startup overlay from this repo;
+# the upstream source is fetched fresh in the build (stage web-builder), never
+# sent as context. Ignore everything, then re-include the few inputs.
+*
+!patches
+!root

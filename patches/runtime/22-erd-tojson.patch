@@ -1,0 +1,34 @@
+diff --git a/web/pgadmin/tools/erd/__init__.py b/web/pgadmin/tools/erd/__init__.py
+index 52c7333c1..1904e3dc0 100644
+--- a/web/pgadmin/tools/erd/__init__.py
++++ b/web/pgadmin/tools/erd/__init__.py
+@@ -571,14 +571,14 @@ def panel(trans_id):
+         return render_template(
+             "erd/index.html",
+             connectionTitle=underscore_unescape(params['connectionTitle']),
+-            params=json.dumps(params),
++            params=params,
+         )
+     else:
+         params['error'] = 'Server did not find.'
+         return render_template(
+             "erd/index.html",
+             title=None,
+-            params=json.dumps(params))
++            params=params)
+ 
+ 
+ @blueprint.route(
+diff --git a/web/pgadmin/tools/erd/templates/erd/index.html b/web/pgadmin/tools/erd/templates/erd/index.html
+index 8597651aa..175f8bd0b 100644
+--- a/web/pgadmin/tools/erd/templates/erd/index.html
++++ b/web/pgadmin/tools/erd/templates/erd/index.html
+@@ -33,7 +33,7 @@
+             function() {
+                 require(['sources/generated/erd_tool'], function(module) {
+                 window.pgAdmin.Tools.ERD.loadComponent(
+-                    document.getElementById('erd-tool-container'), {{ params|safe }});
++                    document.getElementById('erd-tool-container'), {{ params|tojson }});
+             }, function() {
+                 console.log(arguments);
+             });

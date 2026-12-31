@@ -35,8 +35,13 @@ do
   $INIT_SCRIPT
 done
 
-# Change CWD to /home/$USER so it is the starting point for shells.
-cd $HOME
+# Change CWD to /home/$USER so it is the starting point for shells. The home
+# directory is created at build time (see Dockerfile) precisely so this works
+# under a read-only root filesystem; the mkdir is a best-effort no-op kept only
+# for the case of a non-default $USER on a writable FS, and must never abort
+# startup when the root FS is read-only.
+mkdir -p "$HOME" 2>/dev/null || true
+cd "$HOME"
 
 # Where user-specific non-essential (cached) data should be written (analogous to /var/cache).
 # Should default to $HOME/.cache.

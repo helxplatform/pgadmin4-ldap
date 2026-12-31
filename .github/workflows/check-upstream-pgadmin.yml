@@ -1,19 +1,16 @@
 name: Check-Upstream-pgAdmin
-# Watches the upstream project (pgadmin-org/pgadmin4) for new releases and, when
-# one is newer than the version this fork is pinned to, opens a DRAFT pull
-# request that merges the upstream release tag into master.
+# Management pane + auto-PR for following upstream pgAdmin (pgadmin-org/pgadmin4).
 #
-# This fork vendors the full pgAdmin source and builds it from debian:bookworm
-# (see Dockerfile) -- it does NOT consume dpage/pgadmin4 as a base image. The
-# "version" we track is therefore the upstream pgAdmin source release, pinned in
-# web/version.py (APP_RELEASE.APP_REVISION), and upstream ships each release as a
-# git tag named REL-<major>_<minor> (e.g. REL-9_19).
+# EVERY run (scheduled or manual) renders a status dashboard in the Actions run
+# summary: the version we pin (config.env) vs the newest upstream release, how
+# far behind we are, and the health of every patch against the pin we ship. It
+# is the one place to answer "where are we and is anything broken?" at a glance.
 #
-# Because the fork carries custom patches (LDAP, security hardening, PG client
-# tools), the merge will frequently conflict. The workflow does NOT try to be
-# clever: it commits the conflicted tree (conflict markers and all) so the
-# branch can be pushed, opens it as a *draft* PR, and hands a human the list of
-# files to resolve. A clean merge produces the same draft PR, minus the warning.
+# When upstream is newer than the pin, it ALSO opens a draft PR that bumps the
+# pin (BASE_IMAGE_TAG + UPSTREAM_TAG) and reports whether each patch still
+# applies to the NEW release -- a loud, named signal on ~8 small files instead
+# of a silent 5,500-file merge, because this repo is a thin wrapper with no
+# vendored source.
 on:
   schedule:
     # Mondays 13:00 UTC. Upstream releases are irregular; weekly is plenty.
@@ -32,68 +29,87 @@ jobs:
   check-upstream:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout fork (full history)
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          # Full history + a real merge base are required to merge an upstream tag.
           fetch-depth: 0
 
-      - name: Compare fork version to newest upstream release
+      - name: Compare pinned release to newest upstream release
         id: compare
         run: |
           set -euo pipefail
 
-          git remote add upstream https://github.com/pgadmin-org/pgadmin4.git 2>/dev/null || true
+          # What this image is pinned to, from config.env (REL-X_Y -> X.Y).
+          CURRENT_TAG="$(grep -E '^UPSTREAM_TAG=' config.env | cut -d= -f2 | tr -d '"')"
+          CURRENT="$(echo "${CURRENT_TAG}" | sed 's/^REL-//; s/_/./')"
 
-          # Version this fork is pinned to, from web/version.py.
-          REL="$(grep -E '^APP_RELEASE'  web/version.py | grep -oE '[0-9]+' | head -1)"
-          REV="$(grep -E '^APP_REVISION' web/version.py | grep -oE '[0-9]+' | head -1)"
-          CURRENT="${REL}.${REV}"
-
-          # Newest upstream release tag (REL-X_Y), as X.Y. ls-remote avoids a fetch.
-          UPSTREAM="$(git ls-remote --tags upstream 'REL-*' \
+          # Every upstream release, newest last.
+          ALL="$(git ls-remote --tags \
+              https://github.com/pgadmin-org/pgadmin4.git 'REL-*' \
             | grep -oE 'REL-[0-9]+_[0-9]+$' \
             | sed 's/^REL-//; s/_/./' \
-            | sort -t. -k1,1n -k2,2n \
-            | tail -1)"
+            | sort -t. -k1,1n -k2,2n -u)"
+          UPSTREAM="$(echo "${ALL}" | tail -1)"
+          [ -n "${UPSTREAM}" ] || { echo "::error::no upstream REL-* tags found"; exit 1; }
 
-          if [ -z "${UPSTREAM}" ]; then
-            echo "::error::Could not read any REL-* tags from upstream."
-            exit 1
-          fi
+          # How many releases we are behind the pin.
+          CMAJ="${CURRENT%%.*}"; CMIN="${CURRENT##*.}"
+          BEHIND="$(echo "${ALL}" | awk -F. -v a="${CMAJ}" -v b="${CMIN}" \
+            '($1>a)||($1==a&&$2>b){n++} END{print n+0}')"
 
-          # Highest of the two; newer only if it is upstream AND they differ.
-          HIGHEST="$(printf '%s\n%s\n' "${CURRENT}" "${UPSTREAM}" \
-            | sort -t. -k1,1n -k2,2n | tail -1)"
           NEWER=false
-          if [ "${HIGHEST}" = "${UPSTREAM}" ] && [ "${UPSTREAM}" != "${CURRENT}" ]; then
-            NEWER=true
-          fi
-
-          CURRENT_TAG="REL-${REL}_${REV}"
+          [ "${BEHIND}" != "0" ] && NEWER=true
           UPSTREAM_TAG="REL-$(echo "${UPSTREAM}" | tr . _)"
 
-          echo "Fork is pinned to ${CURRENT} (${CURRENT_TAG})."
-          echo "Newest upstream release is ${UPSTREAM} (${UPSTREAM_TAG})."
-          echo "Newer upstream available: ${NEWER}"
-
+          echo "Pinned ${CURRENT} (${CURRENT_TAG}); newest ${UPSTREAM} (${UPSTREAM_TAG}); behind=${BEHIND}; newer=${NEWER}"
           {
             echo "current=${CURRENT}"
             echo "current_tag=${CURRENT_TAG}"
             echo "upstream=${UPSTREAM}"
             echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "behind=${BEHIND}"
             echo "newer=${NEWER}"
             echo "branch=upstream-sync/${UPSTREAM_TAG}"
           } >> "$GITHUB_OUTPUT"
 
+          STATUS="✅ up to date"
+          [ "${NEWER}" = "true" ] && STATUS="⬆️ update available"
           {
-            echo "### Upstream pgAdmin check"
+            echo "## pgAdmin update status — ${STATUS}"
             echo ""
-            echo "| | version |"
+            echo "| | version | tag |"
+            echo "|---|---|---|"
+            echo "| **Pinned (this image)** | \`${CURRENT}\` | \`${CURRENT_TAG}\` |"
+            echo "| **Newest upstream** | \`${UPSTREAM}\` | \`${UPSTREAM_TAG}\` |"
+            echo "| **Behind by** | **${BEHIND}** release(s) | |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Patch health against the pinned release
+        id: health
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.compare.outputs.current_tag }}"
+          git clone --depth 1 --branch "${TAG}" \
+            https://github.com/pgadmin-org/pgadmin4.git /tmp/pin 2>/dev/null
+          TOTAL=0; OK=0; LINES=""
+          for p in patches/runtime/*.patch patches/web/*.patch; do
+            TOTAL=$((TOTAL+1))
+            if git -C /tmp/pin apply --check "${GITHUB_WORKSPACE}/${p}" 2>/dev/null; then
+              OK=$((OK+1)); LINES="${LINES}| \`${p}\` | ✅ applies |"$'\n'
+            else
+              LINES="${LINES}| \`${p}\` | ❌ **does not apply** |"$'\n'
+            fi
+          done
+          BADGE="✅"; [ "${OK}" != "${TOTAL}" ] && BADGE="❌"
+          echo "ok=${OK}" >> "$GITHUB_OUTPUT"
+          echo "total=${TOTAL}" >> "$GITHUB_OUTPUT"
+          {
+            echo ""
+            echo "### Patch health vs \`${TAG}\` — ${BADGE} ${OK}/${TOTAL} apply"
+            echo ""
+            echo "| patch | status |"
             echo "|---|---|"
-            echo "| This fork (web/version.py) | \`${CURRENT}\` (\`${CURRENT_TAG}\`) |"
-            echo "| Newest upstream release | \`${UPSTREAM}\` (\`${UPSTREAM_TAG}\`) |"
-            echo "| Update needed | **${NEWER}** |"
+            printf '%s' "${LINES}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Skip if this release is already in flight
@@ -104,81 +120,63 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="${{ steps.compare.outputs.branch }}"
-
-          # --state all: once a sync PR for this tag is opened (even if later
-          # closed without merging), we do not nag again for the same release.
           COUNT="$(gh pr list --head "${BRANCH}" --state all --json number --jq 'length')"
-
-          # Also skip if the sync branch already exists on the remote. When org
-          # policy blocks Actions from opening the PR, the branch is pushed but
-          # no PR exists; without this check the next run would re-merge and fail
-          # to push (non-fast-forward). The existing branch already carries the
-          # merge for a human to open/resolve.
           BRANCH_EXISTS="$(git ls-remote --heads origin "${BRANCH}" | wc -l | tr -d ' ')"
-
           if [ "${COUNT}" != "0" ] || [ "${BRANCH_EXISTS}" != "0" ]; then
-            echo "Sync for ${BRANCH} is already in flight (pr=${COUNT}, branch=${BRANCH_EXISTS}); nothing to do."
+            echo "Already in flight (pr=${COUNT}, branch=${BRANCH_EXISTS})."
             echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> [!NOTE]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> A bump for \`${BRANCH}\` is already open — no new PR created." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create sync branch and attempt upstream merge
+      - name: Verify patches still apply to the new release
         if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
-        id: merge
+        id: patches
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.compare.outputs.upstream_tag }}"
+          git clone --depth 1 --branch "${TAG}" \
+            https://github.com/pgadmin-org/pgadmin4.git /tmp/up 2>/dev/null
+          RESULT=""
+          FAILED=0
+          for p in patches/runtime/*.patch patches/web/*.patch; do
+            if git -C /tmp/up apply --check "${GITHUB_WORKSPACE}/${p}" 2>/dev/null; then
+              RESULT="${RESULT}- \`${p}\` — applies ✅"$'\n'
+            else
+              RESULT="${RESULT}- \`${p}\` — **DOES NOT APPLY** ❌"$'\n'
+              FAILED=$((FAILED+1))
+            fi
+          done
+          echo "failed=${FAILED}" >> "$GITHUB_OUTPUT"
+          {
+            echo "patch_report<<EOF"
+            printf '%s' "${RESULT}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          BADGE="✅ all apply"; [ "${FAILED}" != "0" ] && BADGE="❌ ${FAILED} need refresh"
+          {
+            echo ""
+            echo "### Bump readiness vs \`${TAG}\` — ${BADGE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "${RESULT}"
+
+      - name: Bump the pin and push the branch
+        if: steps.compare.outputs.newer == 'true' && steps.existing.outputs.skip == 'false'
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          TAG="${{ steps.compare.outputs.upstream_tag }}"
           BRANCH="${{ steps.compare.outputs.branch }}"
-
-          # Fetch just the one release tag we intend to merge.
-          git fetch --no-tags upstream "refs/tags/${TAG}:refs/tags/${TAG}"
-
+          VER="${{ steps.compare.outputs.upstream }}"
+          TAG="${{ steps.compare.outputs.upstream_tag }}"
           git checkout -b "${BRANCH}"
-          BASE_SHA="$(git rev-parse HEAD)"
-
-          # Merge but hold the commit so we can neutralize the workflow dir first.
-          # --no-ff guarantees a real merge commit (both parents) even in the
-          # unlikely fast-forward case.
-          set +e
-          git merge --no-commit --no-ff --no-edit "refs/tags/${TAG}"
-          set -e
-
-          # This fork runs its own CI and must never import upstream's
-          # .github/workflows (they target the upstream project, and the default
-          # GITHUB_TOKEN is refused when a push creates/updates workflow files).
-          # Reset the whole workflows dir back to the fork's version: drop any
-          # upstream additions/modifications, keep ours. This also resolves every
-          # modify/delete conflict under that path in the fork's favour.
-          git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
-          git checkout "${BASE_SHA}" -- .github/workflows
-
-          # Whatever is still unmerged now is a genuine source conflict.
-          CONFLICTS="$(git diff --name-only --diff-filter=U)"
-          git add -A
-
-          if [ -n "${CONFLICTS}" ]; then
-            echo "Merge produced conflicts in:"
-            echo "${CONFLICTS}"
-            # Commit the conflicted tree (markers included) so the branch is
-            # pushable and a human can resolve it in the PR.
-            git commit -m "Merge upstream ${TAG} (CONFLICTS — manual resolution required); fork .github/workflows preserved"
-            echo "conflicts=true" >> "$GITHUB_OUTPUT"
-            {
-              echo "conflict_files<<EOF"
-              echo "${CONFLICTS}"
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "Clean merge (fork .github/workflows preserved)."
-            git commit -m "Merge upstream ${TAG}; fork .github/workflows preserved"
-            echo "conflicts=false" >> "$GITHUB_OUTPUT"
-            echo "conflict_files=" >> "$GITHUB_OUTPUT"
-          fi
-
+          sed -i -E "s|^BASE_IMAGE_TAG=.*|BASE_IMAGE_TAG=${VER}|" config.env
+          sed -i -E "s|^UPSTREAM_TAG=.*|UPSTREAM_TAG=${TAG}|" config.env
+          git add config.env
+          git commit -m "Bump pgAdmin to ${VER} (${TAG})"
           git push origin "${BRANCH}"
 
       - name: Open draft pull request
@@ -192,85 +190,54 @@ jobs:
           UPSTREAM="${{ steps.compare.outputs.upstream }}"
           UPSTREAM_TAG="${{ steps.compare.outputs.upstream_tag }}"
           BRANCH="${{ steps.compare.outputs.branch }}"
-          CONFLICTS="${{ steps.merge.outputs.conflicts }}"
+          FAILED="${{ steps.patches.outputs.failed }}"
           COMPARE_URL="https://github.com/pgadmin-org/pgadmin4/compare/${CURRENT_TAG}...${UPSTREAM_TAG}"
 
-          BODY_FILE="$(mktemp)"
+          BODY="$(mktemp)"
           {
-            echo "Automated upstream-sync PR opened by \`.github/workflows/check-upstream-pgadmin.yml\`."
+            echo "Automated pin bump by \`.github/workflows/check-upstream-pgadmin.yml\`."
             echo ""
-            echo "Upstream **pgAdmin ${UPSTREAM}** (\`${UPSTREAM_TAG}\`) is newer than this fork's pinned **${CURRENT}** (\`${CURRENT_TAG}\`)."
+            echo "Upstream **pgAdmin ${UPSTREAM}** (\`${UPSTREAM_TAG}\`) is newer than the pinned **${CURRENT}** (\`${CURRENT_TAG}\`). This PR bumps \`config.env\` (\`BASE_IMAGE_TAG\` + \`UPSTREAM_TAG\`); there is no source to merge."
             echo ""
             echo "- Upstream changes: ${COMPARE_URL}"
             echo "- Release notes: https://www.pgadmin.org/docs/pgadmin4/latest/release_notes_${UPSTREAM//./_}.html"
             echo ""
-            echo "> [!NOTE]"
-            echo "> Upstream's \`.github/workflows/\` changes were intentionally **skipped** — this fork runs its own CI and does not use the upstream project's workflows. If upstream changed something there you care about, review it separately via the compare link above."
+            echo "### Patch verification against \`${UPSTREAM_TAG}\`"
             echo ""
-            if [ "${CONFLICTS}" = "true" ]; then
+            echo "${{ steps.patches.outputs.patch_report }}"
+            echo ""
+            if [ "${FAILED}" != "0" ]; then
               echo "> [!WARNING]"
-              echo "> **This merge has conflicts.** The conflicted tree was committed as-is (conflict markers included) so the branch could be pushed. Resolve before un-drafting."
-              echo ""
-              echo "**Conflicted files:**"
-              echo ""
-              echo '```'
-              printf '%s\n' "${{ steps.merge.outputs.conflict_files }}"
-              echo '```'
+              echo "> **${FAILED} patch(es) no longer apply.** Refresh them against \`${UPSTREAM_TAG}\` (regenerate from the tag), or drop any the new release made obsolete, before merging. See \`patches/README.md\`."
             else
               echo "> [!NOTE]"
-              echo "> The upstream tag merged cleanly. Still verify the fork's patches survived before merging."
+              echo "> All patches still apply cleanly. The \`HeLx-Build-Push-Image\` build + smoke test is the final gate."
             fi
             echo ""
             echo "### Reviewer checklist"
+            echo "- [ ] Refresh/drop any patches flagged above"
+            echo "- [ ] \`HeLx-Build-Push-Image\` is green (builds + smoke test passes)"
+            echo "- [ ] Bump \`VERSION\` in \`config.env\` if releasing"
             echo ""
-            echo "- [ ] Resolve any merge conflicts"
-            echo "- [ ] Bump \`web/version.py\` if upstream didn't (APP_RELEASE / APP_REVISION / APP_VERSION_INT)"
-            echo "- [ ] Re-verify LDAP integration still works"
-            echo "- [ ] Re-verify security hardening (socket.io origin restriction, CA-distrust layer in Dockerfile)"
-            echo "- [ ] Re-verify PG 14–18 client tools install (Dockerfile)"
-            echo "- [ ] Confirm \`Build-Push-Image\` builds the image green"
-            echo "- [ ] Update \`Makefile\` \`TAG\` / release tagging as needed"
-            echo ""
-            echo "_Note: PRs opened by \`GITHUB_TOKEN\` do not trigger other workflows. Push a commit (e.g. the conflict resolution) to kick off \`Build-Push-Image\`._"
-          } > "${BODY_FILE}"
+            echo "_Note: PRs opened by \`GITHUB_TOKEN\` do not trigger other workflows. Push a commit (or re-open) to kick off \`HeLx-Build-Push-Image\`._"
+          } > "${BODY}"
 
-          TITLE="Upstream sync: pgAdmin ${UPSTREAM} (${UPSTREAM_TAG})"
-          if [ "${CONFLICTS}" = "true" ]; then
-            TITLE="${TITLE} — CONFLICTS"
-          fi
+          TITLE="Bump pgAdmin to ${UPSTREAM} (${UPSTREAM_TAG})"
+          [ "${FAILED}" != "0" ] && TITLE="${TITLE} — PATCHES NEED REFRESH"
 
-          # Try to auto-open the draft PR. Some orgs disable "Allow GitHub
-          # Actions to create and approve pull requests", which blocks this even
-          # with pull-requests: write. In that case we don't fail the run -- the
-          # sync branch is already pushed, so we emit a one-click "open PR" link
-          # in the job summary and finish green.
           NEW_PR_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/master...${BRANCH}?expand=1"
-          if gh pr create \
-               --draft \
-               --base master \
-               --head "${BRANCH}" \
-               --title "${TITLE}" \
-               --body-file "${BODY_FILE}"; then
+          if gh pr create --draft --base master --head "${BRANCH}" \
+               --title "${TITLE}" --body-file "${BODY}"; then
             echo "Draft PR created."
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "➡️ **Draft PR opened:** \`${TITLE}\`" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::Could not auto-create the PR (org policy likely blocks Actions from creating PRs). The sync branch is pushed; open the PR manually via the link in the job summary."
+            echo "::warning::Could not auto-create the PR (org policy may block it). Branch is pushed; open it manually."
             {
-              echo "### ⚠️ Open the sync PR manually"
               echo ""
-              echo "Branch \`${BRANCH}\` is pushed, but this workflow could not open the PR automatically (the org's \"Allow GitHub Actions to create and approve pull requests\" setting is off)."
+              echo "### ⚠️ Open the bump PR manually"
+              echo "Branch \`${BRANCH}\` is pushed. **[→ Open PR](${NEW_PR_URL})** (set to draft)."
               echo ""
-              echo "**[→ Open the draft PR](${NEW_PR_URL})** &nbsp; (set it to **draft** on the create screen)"
-              echo ""
-              echo "Suggested title:"
-              echo ""
-              echo '```'
-              echo "${TITLE}"
-              echo '```'
-              echo ""
-              echo "<details><summary>Suggested PR body</summary>"
-              echo ""
-              cat "${BODY_FILE}"
-              echo ""
-              echo "</details>"
+              echo "Suggested title: \`${TITLE}\`"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
