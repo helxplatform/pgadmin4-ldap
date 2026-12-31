@@ -120,7 +120,11 @@ jobs:
         run: |
           set -euo pipefail
           BRANCH="${{ steps.compare.outputs.branch }}"
-          COUNT="$(gh pr list --head "${BRANCH}" --state all --json number --jq 'length')"
+          # Only an OPEN PR (or an existing branch) counts as in-flight. A CLOSED
+          # PR means a bump was declined or its branch was cleaned up; the status
+          # pane still flags "behind", and we re-propose the bump on the next run
+          # rather than going silent forever.
+          COUNT="$(gh pr list --head "${BRANCH}" --state open --json number --jq 'length')"
           BRANCH_EXISTS="$(git ls-remote --heads origin "${BRANCH}" | wc -l | tr -d ' ')"
           if [ "${COUNT}" != "0" ] || [ "${BRANCH_EXISTS}" != "0" ]; then
             echo "Already in flight (pr=${COUNT}, branch=${BRANCH_EXISTS})."
